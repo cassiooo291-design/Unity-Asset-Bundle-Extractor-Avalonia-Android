@@ -1,0 +1,43 @@
+name: Gerar APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Instalar o suporte Android do .NET
+        run: dotnet workload install android
+
+      - name: Instalar componentes do Android SDK
+        run: >
+          dotnet build src/UABEAndroid/UABEAndroid.csproj -t:InstallAndroidDependencies
+          -p:AndroidSdkDirectory="$ANDROID_HOME" -p:AcceptAndroidSDKLicenses=True
+
+      - name: Compilar o APK
+        run: >
+          dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release
+          -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uabe-android-apk
+          path: saida/*-Signed.apk
+          if-no-files-found: error
