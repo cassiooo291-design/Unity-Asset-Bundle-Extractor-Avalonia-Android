@@ -15,6 +15,12 @@ namespace UABEAndroid
         public long Length { get; init; }
         public bool IsSerialized { get; set; }
         public byte[]? Replacement { get; set; }
+        // preenchido apenas para recursos soltos, fora de um bundle
+        public string? DiskPath { get; init; }
+
+        public long CurrentLength => Replacement?.LongLength ?? Length;
+        public bool IsResource => Name.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) ||
+                                  Name.EndsWith(".resource", StringComparison.OrdinalIgnoreCase);
     }
 
     public class OpenAssetsFile
@@ -22,6 +28,7 @@ namespace UABEAndroid
         public string Name { get; }
         public AssetsFileInstance Instance { get; }
         public BundleEntry? Entry { get; }
+        public string? UnityVersionOverride { get; set; }
         // alterações pendentes por Path ID; o ficheiro original nunca é modificado
         public Dictionary<long, byte[]> Changes { get; } = new Dictionary<long, byte[]>();
 
@@ -42,7 +49,7 @@ namespace UABEAndroid
         public bool IsModified => File.Changes.ContainsKey(Container.PathId);
     }
 
-    public sealed class AssetSession : IDisposable
+    public sealed partial class AssetSession : IDisposable
     {
         private readonly AssetsManager am = new AssetsManager();
         private readonly string directory;
@@ -54,6 +61,8 @@ namespace UABEAndroid
         public string BundleName => bundle?.name ?? "";
 
         public bool HasUnsavedChanges { get; private set; }
+        // muda a cada alteração, para as tabelas saberem quando se redesenhar
+        public int Revision { get; private set; }
 
         public AssetSession(string directory)
         {
@@ -84,8 +93,24 @@ namespace UABEAndroid
                 Files.Add(new OpenAssetsFile(Path.GetFileName(paths[i]), inst, null));
             }
 
+            foreach (string path in paths)
+            {
+                BundleEntry entry = new BundleEntry
+                {
+                    Name = Path.GetFileName(path),
+                    Length = new FileInfo(path).Length,
+                    DiskPath = path
+                };
+                if (entry.IsResource)
+                    Entries.Add(entry);
+            }
+
             if (Files.Count == 0)
-                throw new InvalidOperationException("Não parece ser um ficheiro de assets nem um bundle.");
+            {
+                throw new InvalidOperationException(Entries.Count > 0
+                    ? "Um recurso solto não diz o que contém. Seleciona-o juntamente com o ficheiro .assets que o usa."
+                    : "Não parece ser um ficheiro de assets nem um bundle.");
+            }
         }
 
         private void OpenBundle(string path)
@@ -136,7 +161,17 @@ namespace UABEAndroid
         public void ExportEntry(BundleEntry entry, string path)
         {
             OpenAssetsFile? open = Files.FirstOrDefault(f => f.Entry == entry && f.Changes.Count > 0);
-            File.WriteAllBytes(path, open != null ? BuildAssetsData(open) : ReadEntry(entry));
+            if (open != null)
+                File.WriteAllBytes(path, BuildAssetsData(open));
+            else if (entry.Replacement != null)
+                File.WriteAllBytes(path, entry.Replacement);
+            else if (entry.DiskPath != null)
+                File.Copy(entry.DiskPath, path, true);
+            else
+            {
+                using FileStream output = File.Create(path);
+                CopyRange(bundle!.file.DataReader.BaseStream, entry.Offset, entry.Length, output);
+            }
         }
 
         public void ReplaceEntry(BundleEntry entry, byte[] data)
@@ -150,6 +185,7 @@ namespace UABEAndroid
 
             entry.Replacement = data;
             HasUnsavedChanges = true;
+            Revision++;
         }
 
         public OpenAssetsFile? OpenEntry(BundleEntry entry)
@@ -180,6 +216,9 @@ namespace UABEAndroid
 
         public string GetUnityVersion(OpenAssetsFile file)
         {
+            if (file.UnityVersionOverride != null)
+                return file.UnityVersionOverride;
+
             string version = file.Instance.file.Metadata.UnityVersion;
             if (version == "0.0.0" && file.Instance.parentBundle != null)
                 version = file.Instance.parentBundle.file.Header.EngineVersion;
@@ -193,7 +232,9 @@ namespace UABEAndroid
 
         public List<AssetItem> ListAssets(OpenAssetsFile file, string? unityVersion)
         {
-            am.LoadClassDatabaseFromPackage(unityVersion ?? GetUnityVersion(file));
+            if (unityVersion != null)
+                file.UnityVersionOverride = unityVersion;
+            am.LoadClassDatabaseFromPackage(GetUnityVersion(file));
             file.Instance.file.GenerateQuickLookup();
 
             List<AssetItem> items = new List<AssetItem>();
@@ -337,6 +378,7 @@ namespace UABEAndroid
             item.Container = WithData(item.Container, data);
             ReadName(item);
             HasUnsavedChanges = true;
+            Revision++;
         }
 
         private static byte[] BuildAssetsData(OpenAssetsFile file)

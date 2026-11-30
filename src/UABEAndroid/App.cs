@@ -12,8 +12,10 @@ namespace UABEAndroid
 
         public override void Initialize()
         {
-            Styles.Add(new FluentTheme());
-            RequestedThemeVariant = ThemeVariant.Default;
+            FluentTheme theme = new FluentTheme();
+            theme.Palettes.Add(ThemeVariant.Dark, new ColorPaletteResources { Accent = Ui.AccentColor });
+            Styles.Add(theme);
+            RequestedThemeVariant = ThemeVariant.Dark;
         }
 
         public override void OnFrameworkInitializationCompleted()

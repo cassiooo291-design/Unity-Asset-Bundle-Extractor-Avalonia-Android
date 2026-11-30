@@ -1,60 +1,83 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 
 namespace UABEAndroid
 {
-    // Navegação de um ecrã de cada vez: início -> bundle -> lista de assets -> asset
+    // Navegação de um ecrã de cada vez: início -> bundle -> tabelas de assets -> asset
     public class MainView : UserControl
     {
         private const int PreviewLimit = 20000;
 
-        private readonly TextBlock title = new TextBlock
+        private sealed record Screen(string Title, Func<Control> Build);
+
+        // um formato de exportação: escreve para o caminho dado e devolve o nome final
+        private sealed record ExportJob(string BaseName, Func<string, string> Write);
+
+        private sealed record ExportFormat(string Label, IReadOnlyList<ExportJob> Jobs);
+
+        private readonly TextBlock title = Ui.OneLine("", 18);
+        private readonly Button backButton = Ui.Button("←");
+        private readonly ContentControl page = new ContentControl
         {
-            FontSize = 18, FontWeight = FontWeight.Bold,
-            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch
         };
-        private readonly Button backButton = new Button { Content = "←", MinWidth = 48, MinHeight = 48 };
-        private readonly ContentControl page = new ContentControl();
-        private readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 6) };
-        private readonly ProgressBar progress = new ProgressBar { IsIndeterminate = true, IsVisible = false };
-        private readonly Stack<Func<Control>> history = new Stack<Func<Control>>();
-        private readonly Stack<string> titles = new Stack<string>();
+        private readonly TextBlock status = Ui.Text("", 13);
+        private readonly Border statusBar;
+        private readonly ProgressBar progress = new ProgressBar
+        {
+            IsIndeterminate = true, IsVisible = false, Foreground = Ui.Accent, MinHeight = 3
+        };
+        private readonly Stack<Screen> history = new Stack<Screen>();
 
         private AssetSession? session;
         private TopLevel? topLevel;
+        private Bitmap? preview;
         private bool busy;
         private bool confirmingClose;
         private bool compressBundle = true;
-        private string search = "";
 
         public MainView()
         {
+            Background = Ui.Background;
+            backButton.FontSize = 20;
             backButton.Click += (_, _) => GoBack();
 
-            DockPanel header = new DockPanel { Margin = new Thickness(8) };
+            title.FontWeight = FontWeight.Bold;
+            title.VerticalAlignment = VerticalAlignment.Center;
+
+            DockPanel header = new DockPanel { Margin = new Thickness(12, 8), MinHeight = 48 };
             DockPanel.SetDock(backButton, Dock.Left);
-            backButton.Margin = new Thickness(0, 0, 8, 0);
+            backButton.Margin = new Thickness(0, 0, 12, 0);
             header.Children.Add(backButton);
             header.Children.Add(title);
+            Border headerBar = new Border
+            {
+                Background = Ui.Surface, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = header
+            };
+
+            statusBar = new Border { Background = Ui.Raised, Padding = new Thickness(14, 8), Child = status, IsVisible = false };
 
             DockPanel root = new DockPanel();
-            DockPanel.SetDock(header, Dock.Top);
+            DockPanel.SetDock(headerBar, Dock.Top);
             DockPanel.SetDock(progress, Dock.Top);
-            DockPanel.SetDock(status, Dock.Bottom);
-            root.Children.Add(header);
+            DockPanel.SetDock(statusBar, Dock.Bottom);
+            root.Children.Add(headerBar);
             root.Children.Add(progress);
-            root.Children.Add(status);
+            root.Children.Add(statusBar);
             root.Children.Add(page);
             Content = root;
 
@@ -66,7 +89,10 @@ namespace UABEAndroid
             base.OnAttachedToVisualTree(e);
             topLevel = TopLevel.GetTopLevel(this);
             if (topLevel != null)
+            {
+                topLevel.Background = Ui.Background;
                 topLevel.BackRequested += OnBackRequested;
+            }
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -78,7 +104,7 @@ namespace UABEAndroid
 
         private void OnBackRequested(object? sender, RoutedEventArgs e)
         {
-            if (history.Count > 1 || busy)
+            if (history.Count > 1 || busy || page.Content is ISelectable { Selecting: true })
             {
                 e.Handled = true;
                 GoBack();
@@ -87,23 +113,41 @@ namespace UABEAndroid
 
         // ---------- navegação ----------
 
+        private void Status(string text)
+        {
+            status.Text = text;
+            statusBar.IsVisible = text.Length > 0;
+        }
+
         private void Navigate(string name, Func<Control> build)
         {
-            history.Push(build);
-            titles.Push(name);
+            history.Push(new Screen(name, build));
             Refresh();
         }
 
         private void Refresh()
         {
-            title.Text = titles.Peek();
+            Screen screen = history.Peek();
+            title.Text = screen.Title;
             backButton.IsVisible = history.Count > 1;
-            page.Content = history.Peek()();
+            page.Content = null;
+            preview?.Dispose();
+            preview = null;
+            page.Content = screen.Build();
         }
 
         private void GoBack()
         {
-            if (busy || history.Count <= 1)
+            if (busy)
+                return;
+
+            if (page.Content is ISelectable { Selecting: true } table)
+            {
+                table.StopSelecting();
+                return;
+            }
+
+            if (history.Count <= 1)
                 return;
 
             // voltar ao início fecha o ficheiro
@@ -112,7 +156,7 @@ namespace UABEAndroid
                 if (session.HasUnsavedChanges && !confirmingClose)
                 {
                     confirmingClose = true;
-                    status.Text = "Há alterações por guardar. Toca outra vez em voltar para as descartar.";
+                    Status("Há alterações por guardar. Toca outra vez em voltar para as descartar.");
                     return;
                 }
                 session.Dispose();
@@ -120,9 +164,8 @@ namespace UABEAndroid
             }
 
             confirmingClose = false;
-            status.Text = "";
+            Status("");
             history.Pop();
-            titles.Pop();
             Refresh();
         }
 
@@ -130,168 +173,437 @@ namespace UABEAndroid
 
         private Control BuildHome()
         {
-            StackPanel panel = Column();
-            panel.VerticalAlignment = VerticalAlignment.Center;
-            panel.Children.Add(Text("Lê e edita bundles e ficheiros de assets do Unity. Trabalha sempre sobre cópias: os originais não são alterados."));
-            panel.Children.Add(ActionButton("Abrir ficheiro", OpenFiles));
-            panel.Children.Add(Text("Baseado no UABEA de nesrak1 (licença MIT)."));
-            return panel;
+            StackPanel intro = Ui.Column(8);
+            intro.Children.Add(Ui.Text("UABE Android", 28, true));
+            intro.Children.Add(Ui.Text("Explora e edita bundles e ficheiros de assets do Unity. Os originais nunca são alterados.", 14, false, Ui.Muted));
+
+            StackPanel kinds = Ui.Column(10);
+            foreach ((string type, string label) in new[]
+                     {
+                         ("Texture2D", "Imagens: ver e exportar em PNG"),
+                         ("AudioClip", "Áudio: exportar"),
+                         ("TextAsset", "Texto: exportar e importar"),
+                         ("Assets", "Bundles e assets: dumps e dados em bruto")
+                     })
+            {
+                StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(Ui.Badge(type));
+                TextBlock text = Ui.Text(label, 14);
+                text.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(text);
+                kinds.Children.Add(row);
+            }
+
+            return Ui.Page(Ui.Card(intro), ActionButton("Abrir ficheiro", OpenFiles, true), Ui.Card(kinds),
+                           Ui.Text("Baseado no UABEA de nesrak1 (licença MIT).", 12, false, Ui.Muted));
         }
 
-        private Control BuildBundle()
+        private Control BuildContainer()
         {
             AssetSession current = session!;
 
-            StackPanel footer = Column();
-            CheckBox compress = new CheckBox { Content = "Comprimir ao guardar (LZ4)", IsChecked = compressBundle };
-            compress.IsCheckedChanged += (_, _) => compressBundle = compress.IsChecked == true;
-            footer.Children.Add(compress);
-            footer.Children.Add(ActionButton("Guardar bundle como…", SaveBundle));
+            Control? footer = null;
+            List<BundleEntry> entries = current.Entries.ToList();
+            if (current.IsBundle)
+            {
+                StackPanel panel = Ui.Column(4);
+                CheckBox compress = new CheckBox { Content = "Comprimir ao guardar (LZ4)", IsChecked = compressBundle };
+                compress.IsCheckedChanged += (_, _) => compressBundle = compress.IsChecked == true;
+                panel.Children.Add(compress);
+                panel.Children.Add(ActionButton("Guardar bundle como…", SaveBundle, true));
+                footer = new Border { Background = Ui.Surface, Padding = new Thickness(12), Child = panel };
+            }
+            else
+            {
+                // ficheiros soltos: os de assets aparecem ao lado dos recursos
+                entries.InsertRange(0, current.Files.Select(f => new BundleEntry
+                {
+                    Name = f.Name, IsSerialized = true, Length = new FileInfo(f.Instance.path).Length
+                }));
+            }
 
-            ListBox list = MakeList<BundleEntry>(
-                entry => (entry.Name + (entry.Replacement != null ? " *" : ""),
-                          $"{(entry.IsSerialized ? "Assets" : "Recurso")} · {FormatSize(entry.Replacement?.LongLength ?? entry.Length)}"),
-                entry => Navigate(entry.Name, () => BuildEntry(entry)));
-            list.ItemsSource = current.Entries;
+            return new GroupedTable<BundleEntry>(
+                entries,
+                entry => new TableRow(EntryGroup(entry), entry.Name + (entry.Replacement != null ? " •" : ""),
+                                      entry.IsSerialized ? "Ficheiro de assets" : entry.IsResource ? "Recurso" : "Outro",
+                                      entry.CurrentLength),
+                entry =>
+                {
+                    if (!current.IsBundle && entry.IsSerialized)
+                    {
+                        OpenAssetsFile file = current.Files.First(f => f.Name == entry.Name);
+                        _ = RunBusy(() => ShowAssets(file));
+                    }
+                    else
+                    {
+                        Navigate(entry.Name, () => BuildEntry(entry));
+                    }
+                },
+                chosen => ShowExport(new[]
+                {
+                    new ExportFormat("Ficheiros originais", chosen.Select(entry => new ExportJob(
+                        SafeName(entry.Name),
+                        path =>
+                        {
+                            if (!current.IsBundle && entry.IsSerialized)
+                                File.Copy(current.Files.First(f => f.Name == entry.Name).Instance.path, path, true);
+                            else
+                                current.ExportEntry(entry, path);
+                            return SafeName(entry.Name);
+                        })).ToList())
+                }),
+                () => current.Revision,
+                footer);
+        }
 
-            DockPanel panel = new DockPanel();
-            DockPanel.SetDock(footer, Dock.Bottom);
-            panel.Children.Add(footer);
-            panel.Children.Add(list);
-            return panel;
+        private static string EntryGroup(BundleEntry entry)
+        {
+            if (entry.IsSerialized)
+                return "Assets";
+            if (entry.Name.EndsWith(".resS", StringComparison.OrdinalIgnoreCase))
+                return "Recursos de imagem (.resS)";
+            if (entry.Name.EndsWith(".resource", StringComparison.OrdinalIgnoreCase))
+                return "Recursos de áudio e vídeo (.resource)";
+            return "Outros ficheiros";
         }
 
         private Control BuildEntry(BundleEntry entry)
         {
-            StackPanel panel = Column();
-            panel.Children.Add(Text($"{entry.Name}\n{FormatSize(entry.Replacement?.LongLength ?? entry.Length)}"));
+            StackPanel info = Ui.Column(6);
+            info.Children.Add(Ui.Badge(EntryGroup(entry)));
+            info.Children.Add(Ui.Text(entry.Name, 15, true));
+            info.Children.Add(Ui.Text($"{Ui.FormatSize(entry.CurrentLength)}{(entry.Replacement != null ? " · substituído (por guardar)" : "")}", 13, false, Ui.Muted));
+
+            List<Control> controls = new List<Control> { Ui.Card(info) };
 
             if (entry.IsSerialized)
-                panel.Children.Add(ActionButton("Ver assets", () => OpenEntry(entry)));
+                controls.Add(ActionButton("Ver assets", () => OpenEntry(entry), true));
+            if (entry.IsResource)
+                controls.Add(ActionButton("Abrir recurso", () => OpenResource(entry), true));
 
-            panel.Children.Add(ActionButton("Exportar ficheiro", () =>
-                Export(Path.GetFileName(entry.Name), path => session!.ExportEntry(entry, path))));
-            panel.Children.Add(ActionButton("Substituir ficheiro", () =>
-                Import(path =>
-                {
-                    session!.ReplaceEntry(entry, File.ReadAllBytes(path));
-                })));
-            return new ScrollViewer { Content = panel };
-        }
-
-        private Control BuildFileList()
-        {
-            ListBox list = MakeList<OpenAssetsFile>(
-                file => (file.Name + (file.Changes.Count > 0 ? " *" : ""), $"{file.Changes.Count} alterações"),
-                file => _ = RunBusy(() => ShowAssets(file)));
-            list.ItemsSource = session!.Files.ToList();
-            return list;
+            controls.Add(ActionButton("Exportar ficheiro", () =>
+                Export(SafeName(entry.Name), path => session!.ExportEntry(entry, path))));
+            if (session!.IsBundle)
+            {
+                controls.Add(ActionButton("Substituir ficheiro", () =>
+                    Import(path => session!.ReplaceEntry(entry, File.ReadAllBytes(path)))));
+            }
+            return Ui.Page(controls.ToArray());
         }
 
         private Control BuildVersionPrompt(OpenAssetsFile file)
         {
-            StackPanel panel = Column();
-            panel.Children.Add(Text("O ficheiro não indica a versão do Unity. Escreve a versão usada pelo jogo, por exemplo 2021.3.16f1."));
-            TextBox input = new TextBox { Watermark = "Versão do Unity" };
-            panel.Children.Add(input);
-            panel.Children.Add(ActionButton("Continuar", async () =>
-            {
-                string version = input.Text?.Trim() ?? "";
-                if (version.Length == 0)
-                    return;
-                await ShowAssets(file, version, true);
-            }));
-            return panel;
+            TextBox input = new TextBox { Watermark = "Versão do Unity", MinHeight = 48 };
+            return Ui.Page(
+                Ui.Card(Ui.Text("O ficheiro não indica a versão do Unity. Escreve a versão usada pelo jogo, por exemplo 2021.3.16f1.")),
+                input,
+                ActionButton("Continuar", async () =>
+                {
+                    string version = input.Text?.Trim() ?? "";
+                    if (version.Length > 0)
+                        await ShowAssets(file, version, true);
+                }, true));
         }
 
-        private Control BuildAssetList(OpenAssetsFile file, List<AssetItem> items)
+        private Control BuildAssetTable(OpenAssetsFile file, List<AssetItem> items)
         {
-            TextBox searchBox = new TextBox { Watermark = "Pesquisar nome, tipo ou Path ID", Text = search, Margin = new Thickness(8) };
-
-            ListBox list = MakeList<AssetItem>(
-                item => (item.Name + (item.IsModified ? " *" : ""),
-                         $"{item.TypeName} · ID {item.Container.PathId} · {FormatSize(item.Container.Size)}"),
-                item => Navigate(item.Name, () => BuildAsset(item)));
-
-            void Filter()
+            AssetSession current = session!;
+            Control? footer = null;
+            if (!current.IsBundle)
             {
-                search = searchBox.Text ?? "";
-                list.ItemsSource = search.Length == 0 ? items : items.Where(i =>
-                    i.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                    i.TypeName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                    i.Container.PathId.ToString().Contains(search)).ToList();
+                footer = new Border
+                {
+                    Background = Ui.Surface, Padding = new Thickness(12),
+                    Child = ActionButton("Guardar ficheiro como…", () => SaveAssetsFile(file), true)
+                };
             }
 
-            searchBox.TextChanged += (_, _) => Filter();
-            Filter();
+            return new GroupedTable<AssetItem>(
+                items,
+                item => new TableRow(item.TypeName, item.Name + (item.IsModified ? " •" : ""),
+                                     $"ID {item.Container.PathId}", item.Container.Size),
+                item => Navigate(item.Name, () => BuildAsset(item)),
+                chosen => ShowExport(new[]
+                {
+                    new ExportFormat("Convertido (PNG, áudio, vídeo, texto; resto em .dat)",
+                        chosen.Select(i => new ExportJob(BaseName(i), path => $"{BaseName(i)}.{current.ExportConverted(i, path)}")).ToList()),
+                    new ExportFormat("Dump de texto (.txt)", chosen.Select(i => DumpJob(current, i, false)).ToList()),
+                    new ExportFormat("Dump JSON (.json)", chosen.Select(i => DumpJob(current, i, true)).ToList()),
+                    new ExportFormat("Dados em bruto (.dat)", chosen.Select(i => new ExportJob(BaseName(i), path =>
+                    {
+                        current.ExportRaw(i, path);
+                        return BaseName(i) + ".dat";
+                    })).ToList())
+                }),
+                () => current.Revision,
+                footer);
+        }
 
-            DockPanel panel = new DockPanel();
-            DockPanel.SetDock(searchBox, Dock.Top);
-            panel.Children.Add(searchBox);
+        private static string BaseName(AssetItem item) => SafeName($"{item.Name}-{item.File.Name}-{item.Container.PathId}");
 
-            if (!session!.IsBundle)
+        private static ExportJob DumpJob(AssetSession current, AssetItem item, bool json)
+        {
+            return new ExportJob(BaseName(item), path =>
             {
-                StackPanel footer = Column();
-                footer.Children.Add(ActionButton("Guardar ficheiro como…", () =>
-                    SaveAssetsFile(file)));
-                DockPanel.SetDock(footer, Dock.Bottom);
-                panel.Children.Add(footer);
-            }
+                if (!current.SupportsDump(item))
+                    throw new NotSupportedException("dump não suportado neste MonoBehaviour");
+                current.ExportDump(item, path, json);
+                return BaseName(item) + (json ? ".json" : "-dump.txt");
+            });
+        }
 
-            panel.Children.Add(list);
-            return panel;
+        private Control BuildResourceTable(List<ResourceUse> uses)
+        {
+            AssetSession current = session!;
+            return new GroupedTable<ResourceUse>(
+                uses,
+                use => new TableRow(use.Item.TypeName, use.Item.Name,
+                                    $"ID {use.Item.Container.PathId} · posição {use.Resource.Offset}", use.Resource.Size),
+                use => Navigate(use.Item.Name, () => BuildAsset(use.Item)),
+                chosen => ShowExport(new[]
+                {
+                    new ExportFormat("Convertido (PNG, áudio, vídeo)", chosen.Select(u => new ExportJob(
+                        BaseName(u.Item), path => $"{BaseName(u.Item)}.{current.ExportConverted(u.Item, path)}")).ToList()),
+                    new ExportFormat("Dados do recurso em bruto (.bin)", chosen.Select(u => new ExportJob(
+                        BaseName(u.Item), path =>
+                        {
+                            current.ExportResource(u, path);
+                            return BaseName(u.Item) + ".bin";
+                        })).ToList())
+                }),
+                () => current.Revision);
         }
 
         private Control BuildAsset(AssetItem item)
         {
-            StackPanel panel = Column();
-            panel.Children.Add(Text($"{item.TypeName}\nPath ID: {item.Container.PathId}\nTamanho: {FormatSize(item.Container.Size)}" +
-                                    (item.IsModified ? "\nModificado (por guardar)" : "")));
+            AssetSession current = session!;
+            string baseName = BaseName(item);
 
-            string baseName = SafeName($"{item.Name}-{item.File.Name}-{item.Container.PathId}");
+            StackPanel info = Ui.Column(6);
+            StackPanel kind = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            kind.Children.Add(Ui.Badge(item.TypeName));
+            TextBlock typeText = Ui.Text(item.TypeName, 15, true);
+            typeText.VerticalAlignment = VerticalAlignment.Center;
+            kind.Children.Add(typeText);
+            info.Children.Add(kind);
+            info.Children.Add(Ui.Text(item.Name, 15));
+            info.Children.Add(Ui.Text($"ID {item.Container.PathId} · {Ui.FormatSize(item.Container.Size)} · {item.File.Name}" +
+                                      (item.IsModified ? "\nModificado (por guardar)" : ""), 12, false, Ui.Muted));
 
-            if (item.TypeName == "TextAsset")
+            List<Control> controls = new List<Control> { Ui.Card(info) };
+
+            if (item.TypeName == "Texture2D")
             {
-                panel.Children.Add(ActionButton("Exportar texto", () =>
-                    Export(baseName + ".txt", path => File.WriteAllBytes(path, session!.GetText(item)))));
-                panel.Children.Add(ActionButton("Importar texto", () =>
-                    Import(path => session!.ImportText(item, path))));
+                ContentControl holder = new ContentControl
+                {
+                    Content = Ui.Text("A carregar a imagem…", 13, false, Ui.Muted),
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch
+                };
+                controls.Add(Ui.Card(holder));
+                controls.Add(ActionButton("Exportar imagem (.png)", () => ExportConverted(item), true));
+                // só depois de o ecrã estar montado, para o carregamento bloquear outras ações
+                Dispatcher.UIThread.Post(() => _ = LoadPreview(item, holder), DispatcherPriority.Background);
             }
-
-            if (session!.SupportsDump(item))
+            else if (item.TypeName == "AudioClip")
             {
-                panel.Children.Add(ActionButton("Exportar dump (.txt)", () =>
-                    Export(baseName + "-dump.txt", path => session!.ExportDump(item, path, false))));
-                panel.Children.Add(ActionButton("Exportar dump (.json)", () =>
-                    Export(baseName + ".json", path => session!.ExportDump(item, path, true))));
-                panel.Children.Add(ActionButton("Importar dump (.txt ou .json)", () =>
-                    Import((path, name) => session!.ImportDump(item, path, name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))));
+                controls.Add(ActionButton("Exportar áudio", () => ExportConverted(item), true));
             }
-            else
+            else if (item.TypeName == "VideoClip")
             {
-                panel.Children.Add(Text("Os dumps deste MonoBehaviour precisam das DLL do jogo, ainda não suportadas. Usa os dados em bruto."));
+                controls.Add(ActionButton("Exportar vídeo", () => ExportConverted(item), true));
             }
-
-            panel.Children.Add(ActionButton("Exportar dados em bruto (.dat)", () =>
-                Export(baseName + ".dat", path => session!.ExportRaw(item, path))));
-            panel.Children.Add(ActionButton("Importar dados em bruto (.dat)", () =>
-                Import(path => session!.ImportRaw(item, path))));
-
-            if (item.TypeName == "TextAsset")
+            else if (item.TypeName == "TextAsset")
             {
+                controls.Add(ActionButton("Exportar texto", () => ExportConverted(item), true));
+                controls.Add(ActionButton("Importar texto", () => Import(path => current.ImportText(item, path))));
                 try
                 {
-                    byte[] data = session!.GetText(item);
-                    string preview = Encoding.UTF8.GetString(data, 0, Math.Min(data.Length, PreviewLimit));
-                    panel.Children.Add(new SelectableTextBlock { Text = preview, TextWrapping = TextWrapping.Wrap });
+                    byte[] data = current.GetText(item);
+                    string text = Encoding.UTF8.GetString(data, 0, Math.Min(data.Length, PreviewLimit));
+                    controls.Add(Ui.Card(new SelectableTextBlock
+                    {
+                        Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Foreground, FontSize = 13
+                    }));
                 }
                 catch (Exception ex)
                 {
-                    panel.Children.Add(Text("Sem pré-visualização: " + ex.Message));
+                    controls.Add(Ui.Text("Sem pré-visualização: " + ex.Message));
                 }
             }
 
-            return new ScrollViewer { Content = panel };
+            controls.Add(Ui.Text("AVANÇADO", 11, true, Ui.Muted));
+            if (current.SupportsDump(item))
+            {
+                controls.Add(ActionButton("Exportar dump (.txt)", () =>
+                    Export(baseName + "-dump.txt", path => current.ExportDump(item, path, false))));
+                controls.Add(ActionButton("Exportar dump (.json)", () =>
+                    Export(baseName + ".json", path => current.ExportDump(item, path, true))));
+                controls.Add(ActionButton("Importar dump (.txt ou .json)", () =>
+                    Import((path, name) => current.ImportDump(item, path, name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))));
+            }
+            else
+            {
+                controls.Add(Ui.Text("Os dumps deste MonoBehaviour precisam das DLL do jogo, ainda não suportadas. Usa os dados em bruto.", 13, false, Ui.Muted));
+            }
+
+            controls.Add(ActionButton("Exportar dados em bruto (.dat)", () =>
+                Export(baseName + ".dat", path => current.ExportRaw(item, path))));
+            controls.Add(ActionButton("Importar dados em bruto (.dat)", () =>
+                Import(path => current.ImportRaw(item, path))));
+
+            return Ui.Page(controls.ToArray());
+        }
+
+        private async Task LoadPreview(AssetItem item, ContentControl holder)
+        {
+            AssetSession? current = session;
+            // o utilizador pode já ter saído deste ecrã
+            if (current == null || busy || holder.Parent == null)
+                return;
+
+            // não usa RunBusy para não apagar a mensagem do ecrã
+            SetBusy(true);
+            try
+            {
+                (Bitmap bitmap, string description) = await Task.Run(() =>
+                {
+                    Bitmap result = current.DecodeTexture(item, out string text);
+                    return (result, text);
+                });
+                preview?.Dispose();
+                preview = bitmap;
+
+                StackPanel panel = Ui.Column(8);
+                panel.Children.Add(new Image { Source = bitmap, MaxHeight = 360, Stretch = Stretch.Uniform });
+                panel.Children.Add(Ui.Text(description, 12, false, Ui.Muted));
+                holder.Content = panel;
+            }
+            catch (Exception ex)
+            {
+                holder.Content = Ui.Text("Sem pré-visualização: " + ex.Message, 13, false, Ui.Muted);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        // ---------- exportação em lote ----------
+
+        private void ShowExport(IReadOnlyList<ExportFormat> formats)
+        {
+            Status("");
+            int count = formats[0].Jobs.Count;
+            Navigate($"Exportar {count} {(count == 1 ? "item" : "itens")}", () =>
+            {
+                int chosen = 0;
+                StackPanel options = Ui.Column(4);
+                options.Children.Add(Ui.Text("FORMATO", 11, true, Ui.Muted));
+                for (int i = 0; i < formats.Count; i++)
+                {
+                    int index = i;
+                    RadioButton option = new RadioButton
+                    {
+                        Content = Ui.Text(formats[i].Label, 14), IsChecked = i == 0, GroupName = "formato", MinHeight = 44
+                    };
+                    option.IsCheckedChanged += (_, _) =>
+                    {
+                        if (option.IsChecked == true)
+                            chosen = index;
+                    };
+                    options.Children.Add(option);
+                }
+
+                return Ui.Page(
+                    Ui.Card(options),
+                    ActionButton("Guardar numa pasta", () => ExportToFolder(formats[chosen].Jobs), true),
+                    ActionButton("Guardar num ficheiro ZIP", () => ExportToZip(formats[chosen].Jobs)),
+                    Ui.Text("Se o Android não deixar escolher a pasta, usa o ZIP ou cria uma pasta nova.", 12, false, Ui.Muted));
+            });
+        }
+
+        private async Task ExportToFolder(IReadOnlyList<ExportJob> jobs)
+        {
+            IStorageProvider storage = TopLevel.GetTopLevel(this)!.StorageProvider;
+            IReadOnlyList<IStorageFolder> folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Escolher pasta de destino"
+            });
+            if (folders.Count == 0)
+                return;
+
+            await RunJobs(jobs, async (temp, name) =>
+            {
+                IStorageFile target = await folders[0].CreateFileAsync(name)
+                    ?? throw new IOException("não foi possível criar o ficheiro");
+                await using Stream output = await target.OpenWriteAsync();
+                await using FileStream input = File.OpenRead(temp);
+                await input.CopyToAsync(output);
+            });
+        }
+
+        private async Task ExportToZip(IReadOnlyList<ExportJob> jobs)
+        {
+            string zipPath = TempPath();
+            try
+            {
+                string summary;
+                int saved;
+                using (ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                {
+                    HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    (saved, summary) = await RunJobs(jobs, (temp, name) =>
+                    {
+                        string unique = name;
+                        for (int n = 2; !names.Add(unique); n++)
+                            unique = $"{n}-{name}";
+                        return Task.Run(() => { zip.CreateEntryFromFile(temp, unique); });
+                    });
+                }
+
+                if (saved == 0)
+                    return;
+
+                if (await SaveTemp(zipPath, "exportacao.zip"))
+                    Status(summary);
+            }
+            finally
+            {
+                File.Delete(zipPath);
+            }
+        }
+
+        // Um erro num item não interrompe os restantes.
+        private async Task<(int, string)> RunJobs(IReadOnlyList<ExportJob> jobs, Func<string, string, Task> store)
+        {
+            int saved = 0;
+            List<string> errors = new List<string>();
+            for (int i = 0; i < jobs.Count; i++)
+            {
+                Status($"A exportar {i + 1} de {jobs.Count}…");
+                string temp = TempPath();
+                try
+                {
+                    ExportJob job = jobs[i];
+                    string name = await Task.Run(() => job.Write(temp));
+                    await store(temp, name);
+                    saved++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{jobs[i].BaseName}: {ex.Message}");
+                }
+                finally
+                {
+                    File.Delete(temp);
+                }
+            }
+
+            string summary = $"{saved} de {jobs.Count} exportados.";
+            if (errors.Count > 0)
+                summary += $" {errors.Count} com erro:\n" + string.Join("\n", errors.Take(4));
+            Status(summary);
+            return (saved, summary);
         }
 
         // ---------- ações ----------
@@ -333,26 +645,50 @@ namespace UABEAndroid
             }
 
             session = opened;
-            search = "";
 
-            if (opened.IsBundle)
-                Navigate(opened.BundleName, BuildBundle);
-            else if (opened.Files.Count > 1)
-                Navigate("Ficheiros", BuildFileList);
+            if (opened.IsBundle || opened.Files.Count > 1 || opened.Entries.Count > 0)
+            {
+                // a mesma tabela é reutilizada, para manter a pesquisa e a posição
+                Control? container = null;
+                Navigate(opened.IsBundle ? opened.BundleName : "Ficheiros", () => container ??= BuildContainer());
+            }
             else
+            {
                 await ShowAssets(opened.Files[0]);
+            }
         }
 
         private async Task OpenEntry(BundleEntry entry)
         {
-            OpenAssetsFile? file = await Task.Run(() => session!.OpenEntry(entry));
+            AssetSession current = session!;
+            OpenAssetsFile? file = await Task.Run(() => current.OpenEntry(entry));
             if (file == null)
             {
-                status.Text = "Este item não é um ficheiro de assets.";
+                Status("Este item não é um ficheiro de assets.");
                 return;
             }
-            search = "";
             await ShowAssets(file);
+        }
+
+        private async Task OpenResource(BundleEntry entry)
+        {
+            AssetSession current = session!;
+            Status("A procurar o conteúdo do recurso…");
+            int unreadable = 0;
+            List<ResourceUse> uses = await Task.Run(() => current.FindResourceUses(entry, out unreadable));
+
+            string note = unreadable > 0
+                ? $" {unreadable} não puderam ser lidos (se faltar a versão do Unity, abre primeiro o ficheiro de assets)."
+                : "";
+            if (uses.Count == 0)
+            {
+                Status("Nenhum asset aberto aponta para este recurso." + note);
+                return;
+            }
+
+            Control? table = null;
+            Navigate(entry.Name, () => table ??= BuildResourceTable(uses));
+            Status($"{uses.Count} itens neste recurso." + note);
         }
 
         private async Task ShowAssets(OpenAssetsFile file, string? version = null, bool replacePage = false)
@@ -368,16 +704,16 @@ namespace UABEAndroid
             {
                 List<AssetItem> items = await Task.Run(() => current.ListAssets(file, version));
                 if (replacePage)
-                {
                     history.Pop();
-                    titles.Pop();
-                }
-                Navigate(file.Name, () => BuildAssetList(file, items));
-                status.Text = $"{items.Count} assets";
+                // a mesma tabela é reutilizada, para manter a pesquisa e a posição
+                Control? table = null;
+                Navigate(file.Name, () => table ??= BuildAssetTable(file, items));
+                Status($"{items.Count} assets");
             }
             catch (Exception ex)
             {
-                status.Text = "Erro: " + ex.Message;
+                file.UnityVersionOverride = null;
+                Status("Erro: " + ex.Message);
             }
         }
 
@@ -400,6 +736,21 @@ namespace UABEAndroid
             }
         }
 
+        private async Task ExportConverted(AssetItem item)
+        {
+            AssetSession current = session!;
+            string temp = TempPath();
+            try
+            {
+                string extension = await Task.Run(() => current.ExportConverted(item, temp));
+                await SaveTemp(temp, $"{BaseName(item)}.{extension}");
+            }
+            finally
+            {
+                File.Delete(temp);
+            }
+        }
+
         // Gera primeiro um ficheiro temporário e só depois pede o destino,
         // para que um erro não deixe um ficheiro incompleto no telemóvel.
         private async Task<bool> Export(string suggestedName, Action<string> write)
@@ -408,29 +759,33 @@ namespace UABEAndroid
             try
             {
                 await Task.Run(() => write(temp));
-
-                IStorageProvider storage = TopLevel.GetTopLevel(this)!.StorageProvider;
-                IStorageFile? target = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
-                {
-                    Title = "Guardar como",
-                    SuggestedFileName = suggestedName
-                });
-                if (target == null)
-                    return false;
-
-                await using (Stream output = await target.OpenWriteAsync())
-                await using (FileStream input = File.OpenRead(temp))
-                {
-                    await input.CopyToAsync(output);
-                }
-
-                status.Text = "Guardado: " + target.Name;
-                return true;
+                return await SaveTemp(temp, suggestedName);
             }
             finally
             {
                 File.Delete(temp);
             }
+        }
+
+        private async Task<bool> SaveTemp(string temp, string suggestedName)
+        {
+            IStorageProvider storage = TopLevel.GetTopLevel(this)!.StorageProvider;
+            IStorageFile? target = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Guardar como",
+                SuggestedFileName = suggestedName
+            });
+            if (target == null)
+                return false;
+
+            await using (Stream output = await target.OpenWriteAsync())
+            await using (FileStream input = File.OpenRead(temp))
+            {
+                await input.CopyToAsync(output);
+            }
+
+            Status("Guardado: " + target.Name);
+            return true;
         }
 
         private Task Import(Action<string> apply)
@@ -455,7 +810,7 @@ namespace UABEAndroid
                 string name = picked[0].Name;
                 await Task.Run(() => apply(temp, name));
                 Refresh();
-                status.Text = "Importado. Falta guardar o ficheiro.";
+                Status("Importado. Falta guardar o ficheiro.");
             }
             finally
             {
@@ -470,16 +825,11 @@ namespace UABEAndroid
             await input.CopyToAsync(output);
         }
 
-        // ---------- componentes ----------
+        // ---------- auxiliares ----------
 
-        private Button ActionButton(string text, Func<Task> action)
+        private Button ActionButton(string text, Func<Task> action, bool primary = false)
         {
-            Button button = new Button
-            {
-                Content = text, MinHeight = 48,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center
-            };
+            Button button = Ui.Button(text, primary);
             button.Click += async (_, _) => await RunBusy(action);
             return button;
         }
@@ -490,14 +840,14 @@ namespace UABEAndroid
                 return;
             SetBusy(true);
             confirmingClose = false;
-            status.Text = "";
+            Status("");
             try
             {
                 await action();
             }
             catch (Exception ex)
             {
-                status.Text = "Erro: " + ex.Message;
+                Status("Erro: " + ex.Message);
             }
             finally
             {
@@ -512,35 +862,6 @@ namespace UABEAndroid
             page.IsEnabled = !value;
         }
 
-        private ListBox MakeList<T>(Func<T, (string, string)> describe, Action<T> open) where T : class
-        {
-            ListBox list = new ListBox();
-            list.ItemTemplate = new FuncDataTemplate<T>((item, _) =>
-            {
-                if (item == null)
-                    return new Panel();
-
-                (string main, string detail) = describe(item);
-                StackPanel row = new StackPanel { Background = Brushes.Transparent, MinHeight = 48 };
-                row.Children.Add(new TextBlock { Text = main, TextTrimming = TextTrimming.CharacterEllipsis });
-                row.Children.Add(new TextBlock { Text = detail, FontSize = 12, Opacity = 0.7 });
-                row.Tapped += (_, _) =>
-                {
-                    if (busy)
-                        return;
-                    confirmingClose = false;
-                    status.Text = "";
-                    open(item);
-                };
-                return row;
-            });
-            return list;
-        }
-
-        private static StackPanel Column() => new StackPanel { Spacing = 10, Margin = new Thickness(12) };
-
-        private static TextBlock Text(string text) => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
-
         private static string TempPath()
         {
             Directory.CreateDirectory(App.WorkDirectory);
@@ -554,15 +875,6 @@ namespace UABEAndroid
             if (safe.Length > 120)
                 safe = safe.Substring(safe.Length - 120);
             return safe.Trim('.').Length == 0 ? "ficheiro" : safe;
-        }
-
-        private static string FormatSize(long bytes)
-        {
-            if (bytes < 1024)
-                return $"{bytes} B";
-            if (bytes < 1024 * 1024)
-                return $"{bytes / 1024.0:0.#} KB";
-            return $"{bytes / (1024.0 * 1024.0):0.#} MB";
         }
     }
 }

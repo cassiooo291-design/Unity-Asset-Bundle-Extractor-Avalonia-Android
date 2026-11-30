@@ -7,8 +7,8 @@
     <Nullable>enable</Nullable>
     <ApplicationId>io.github.cassiooo291.uabeandroid</ApplicationId>
     <ApplicationTitle>UABE Android</ApplicationTitle>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <!-- AssetsTools.NET e Newtonsoft.Json usam reflexão: sem trimming nem AOT -->
     <PublishTrimmed>false</PublishTrimmed>
@@ -19,11 +19,16 @@
     <PackageReference Include="Avalonia.Android" Version="11.3.13" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.13" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.13" />
+    <PackageReference Include="AssetRipper.TextureDecoder" Version="1.2.0" />
+    <PackageReference Include="Fmod5Sharp" Version="3.0.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="AssetsTools.NET">
       <HintPath>Libs\AssetsTools.NET.dll</HintPath>
+    </Reference>
+    <Reference Include="AssetsTools.NET.Texture">
+      <HintPath>Libs\AssetsTools.NET.Texture.dll</HintPath>
     </Reference>
   </ItemGroup>
   <ItemGroup>
