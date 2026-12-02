@@ -2,27 +2,30 @@
 
 Versão para Android, em fase inicial, do [UABEA](https://github.com/nesrak1/UABEA) de nesrak1: leitura e edição de bundles e ficheiros de assets do Unity.
 
-## O que faz (v0.2)
+## O que faz (v0.3)
 
 - Abrir um bundle ou ficheiros de assets (com os respetivos `.resS`/`.resource`)
-- Mostrar o conteúdo em tabelas por tipo, com pesquisa
-- Abrir recursos: lista o que cada `.resS`/`.resource` contém
-- Ver texturas e exportá-las em PNG; exportar áudio, vídeo e texto
-- Selecionar vários itens e exportá-los para uma pasta ou ZIP
-- Importar texto, dumps `.txt`/`.json` e dados em bruto; substituir ficheiros num bundle
-- Guardar num ficheiro novo, com compressão LZ4 opcional para bundles
+- Tabelas por tipo, com pesquisa e seleção múltipla; abre também os recursos
+- **Pesquisa no conteúdo**: procura um texto nos nomes e dados de todos os assets
+- Texturas: ver, exportar em PNG e **substituir por PNG/JPG** com conversão automática (RGBA32, DXT1/5, BC4/5/7, ETC/ETC2, ASTC; avisos de qualidade e tamanho)
+- Texto e fontes: exportar e substituir (TTF/OTF)
+- **Modelos 3D**: pré-visualização (arrastar para rodar), exportar em **GLB** e **OBJ**
+- **Duplicar** (`yamal` → `yamal1`) e **adicionar** texturas, texto e fontes, com registo na lista interna do bundle
+- Adicionar ficheiros a um bundle
+- Guardar com **verificação**: o ficheiro gravado é reaberto e comparado; avisa se faltar espaço; avisa antes de perder alterações
+- Limpa ficheiros temporários no arranque; usa disco em vez de memória nos bundles grandes
+- Testes automáticos no GitHub (abrir, alterar, guardar, reabrir) com bundles Unity reais
 
 ## Ainda não faz
 
-Importar texturas ou áudio, texturas Crunch ou da Nintendo Switch, fontes, mods (emip), adicionar ou remover assets, ficheiros divididos (`.split0`) e dumps de MonoBehaviour sem árvore de tipos.
+Importar OBJ/GLB, áudio ou vídeo, texturas Crunch, PVRTC ou da Nintendo Switch, modelos com compressão de malha, mods (emip), ficheiros divididos (`.split0`), hierarquia de GameObjects e dumps de MonoBehaviour sem árvore de tipos.
 
 ## Obter o APK
 
-1. Abre o separador **Actions** do repositório.
-2. Escolhe a execução mais recente de **Gerar APK**.
-3. Descarrega o artefacto `uabe-android-apk`, extrai o ZIP e instala o APK (Android 7.0 ou superior; tens de permitir a instalação de fontes desconhecidas).
+Na página **Releases** do repositório descarrega diretamente o APK (sem ZIP):
+`UABE-Android-arm64.apk` para quase todos os telemóveis atuais, `UABE-Android-arm32.apk` para os muito antigos. Android 7.0 ou superior; permite a instalação de fontes desconhecidas.
 
-O APK é assinado com uma chave de depuração temporária. Para instalar uma versão mais recente pode ser preciso desinstalar a anterior.
+O APK é assinado com uma chave de depuração temporária: ao passar de uma versão antiga, desinstala-a primeiro.
 
 ## Aviso
 

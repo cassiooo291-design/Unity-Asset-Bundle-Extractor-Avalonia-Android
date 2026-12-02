@@ -73,3 +73,25 @@ jobs:
           name: uabe-android-apk
           path: saida/*.apk
           if-no-files-found: error
+
+  # só corre depois de os testes e a compilação passarem; dá links diretos, sem ZIP
+  publicar:
+    needs: [testes, apk]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: uabe-android-apk
+          path: apk
+
+      - name: Publicar a versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete v0.3.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create v0.3.0 apk/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "UABE Android 0.3.0" \
+            --notes "APK direto. Telemóveis recentes (a maioria): UABE-Android-arm64.apk. Muito antigos (32 bits): UABE-Android-arm32.apk."
