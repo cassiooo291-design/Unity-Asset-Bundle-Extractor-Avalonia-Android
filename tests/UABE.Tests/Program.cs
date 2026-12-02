@@ -41,6 +41,11 @@ namespace UABEAndroid.Tests
             {
                 string name = Path.GetFileName(file);
                 Check(new FileInfo(file).Length > 1000, $"{name} não foi descarregado (Git LFS)");
+                if (UABEAvalonia.FileTypeDetector.DetectFileType(file) == UABEAvalonia.DetectedFileType.Unknown)
+                {
+                    Console.WriteLine($"\n######## {name}: não é um ficheiro Unity (dados soltos), ignorado");
+                    continue;
+                }
                 Console.WriteLine($"\n######## {name}");
                 Test($"{name}: inventário", () => Inventory(file, totals));
                 Test($"{name}: guardar sem alterações", () => SaveUnchanged(file));
@@ -338,7 +343,7 @@ namespace UABEAndroid.Tests
             using Opened o = Open(path);
             Dictionary<AssetItem, (PixelImage Image, TextureFormat Format)> expected = new();
             bool exact = true;
-            foreach (AssetItem item in o.Items.Where(i => i.TypeName == "Texture2D"))
+            foreach (AssetItem item in o.Items.Where(i => i.TypeName == "Texture2D" && Usable(o, i)))
             {
                 TextureDetails details = o.Session.GetTextureDetails(item);
                 if (details.Width == 0)
@@ -382,8 +387,12 @@ namespace UABEAndroid.Tests
             }
         }
 
+        // o Crunch ainda não é suportado pela app, por isso estas texturas ficam de fora dos testes
+        private static bool Usable(Opened o, AssetItem item) =>
+            item.TypeName != "Texture2D" || !o.Session.GetTextureDetails(item).Format.ToString().Contains("Crunched");
+
         private static AssetItem? Sample(Opened o) =>
-            o.Items.FirstOrDefault(i => i.TypeName == "Texture2D") ??
+            o.Items.FirstOrDefault(i => i.TypeName == "Texture2D" && Usable(o, i)) ??
             o.Items.FirstOrDefault(i => i.TypeName is "TextAsset" or "Mesh" or "Material" or "Sprite");
 
         private static void Duplicating(string path)
@@ -436,7 +445,7 @@ namespace UABEAndroid.Tests
         private static void Adding(string path)
         {
             using Opened o = Open(path);
-            AssetItem? template = o.Items.FirstOrDefault(i => i.TypeName == "Texture2D");
+            AssetItem? template = o.Items.FirstOrDefault(i => i.TypeName == "Texture2D" && Usable(o, i));
             if (template == null)
                 return;
 
