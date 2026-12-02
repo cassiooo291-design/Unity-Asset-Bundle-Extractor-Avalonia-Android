@@ -2,12 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using AssetsTools.NET;
+using AssetsTools.NET.Extra;
+using UABEAvalonia;
 using AssetsTools.NET.Texture;
-using Avalonia;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Fmod5Sharp;
 using Fmod5Sharp.FmodTypes;
 
@@ -25,31 +23,26 @@ namespace UABEAndroid
             "Texture2D", "Texture3D", "Texture2DArray", "Cubemap", "CubemapArray", "AudioClip", "VideoClip", "Mesh"
         };
 
-        // Lê os campos sem desdobrar os pixéis byte a byte.
+        // Lê os campos sem desdobrar os blocos grandes (pixéis, fontes, malhas) byte a byte.
         private AssetTypeValueField ReadMediaFields(AssetItem item)
         {
-            AssetContainerRef cont = new AssetContainerRef(item);
-            AssetTypeTemplateField template = GetTemplate(item.Container);
+            AssetContainer cont = item.Container;
+            AssetTypeTemplateField template = GetTemplate(cont);
             foreach (AssetTypeTemplateField child in template.Children)
             {
                 if (child.Name == "image data")
                     child.ValueType = AssetValueType.ByteArray;
-                else if (child.Name == "m_PlatformBlob" && child.Children.Count > 0)
+                else if ((child.Name == "m_PlatformBlob" || child.Name == "m_FontData" || child.Name == "m_IndexBuffer") &&
+                         child.Children.Count > 0)
                     child.Children[0].ValueType = AssetValueType.ByteArray;
+                else if (child.Name == "m_VertexData")
+                {
+                    foreach (AssetTypeTemplateField data in child.Children.Where(c => c.Name == "m_DataSize"))
+                        data.ValueType = AssetValueType.ByteArray;
+                }
             }
-            return template.MakeValue(cont.Reader, cont.Position);
-        }
-
-        private readonly struct AssetContainerRef
-        {
-            public AssetsFileReader Reader { get; }
-            public long Position { get; }
-
-            public AssetContainerRef(AssetItem item)
-            {
-                Reader = item.Container.FileReader!;
-                Position = item.Container.FilePosition;
-            }
+            RefTypeManager? refManager = IsScript(cont) ? am.GetRefTypeManager(cont.FileInstance) : null;
+            return template.MakeValue(cont.FileReader, cont.FilePosition, refManager);
         }
 
         private static ResourceRef? FindResource(AssetTypeValueField fields, string typeName)
@@ -80,20 +73,7 @@ namespace UABEAndroid
         public List<ResourceUse> FindResourceUses(BundleEntry resource, out int unreadable)
         {
             unreadable = 0;
-            List<OpenAssetsFile> assetFiles = new List<OpenAssetsFile>();
-            if (IsBundle)
-            {
-                foreach (BundleEntry entry in Entries.Where(e => e.IsSerialized))
-                {
-                    OpenAssetsFile? file = OpenEntry(entry);
-                    if (file != null)
-                        assetFiles.Add(file);
-                }
-            }
-            else
-            {
-                assetFiles.AddRange(Files);
-            }
+            List<OpenAssetsFile> assetFiles = AllAssetsFiles();
 
             List<ResourceUse> uses = new List<ResourceUse>();
             foreach (OpenAssetsFile file in assetFiles)
@@ -185,7 +165,7 @@ namespace UABEAndroid
 
         // ---------- imagens ----------
 
-        public Bitmap DecodeTexture(AssetItem item, out string description)
+        public PixelImage DecodeTexture(AssetItem item, out string description)
         {
             AssetTypeValueField fields = ReadMediaFields(item);
             int width = fields["m_Width"].AsInt;
@@ -199,32 +179,37 @@ namespace UABEAndroid
                 throw new InvalidOperationException("A textura é demasiado grande para o telemóvel.");
             if (format.ToString().Contains("Crunched"))
                 throw new NotSupportedException($"O formato {format} (Crunch) ainda não é suportado.");
-
-            AssetTypeValueField blob = fields["m_PlatformBlob"];
-            if (item.File.Instance.file.Metadata.TargetPlatform == 38 && !blob.IsDummy && blob["Array"].AsByteArray.Length > 0)
-                throw new NotSupportedException("As texturas da Nintendo Switch ainda não são suportadas.");
+            ThrowIfSwitch(item, fields);
 
             ResourceRef? resource = FindResource(fields, item.TypeName);
             byte[] data = resource != null ? ReadResource(item.File, resource) : fields["image data"].AsByteArray;
 
             byte[] pixels = DecodePixels(data, format, width, height);
-
-            WriteableBitmap bitmap = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96),
-                                                         PixelFormat.Bgra8888, AlphaFormat.Unpremul);
-            using (ILockedFramebuffer buffer = bitmap.Lock())
+            // BGRA -> RGBA; o Unity guarda as linhas de baixo para cima
+            byte[] rgba = new byte[width * height * 4];
+            for (int y = 0; y < height; y++)
             {
-                // o Unity guarda as linhas de baixo para cima
-                for (int y = 0; y < height; y++)
+                int source = y * width * 4, target = (height - 1 - y) * width * 4;
+                for (int x = 0; x < width * 4; x += 4)
                 {
-                    Marshal.Copy(pixels, (height - 1 - y) * width * 4,
-                                 IntPtr.Add(buffer.Address, y * buffer.RowBytes), width * 4);
+                    rgba[target + x] = pixels[source + x + 2];
+                    rgba[target + x + 1] = pixels[source + x + 1];
+                    rgba[target + x + 2] = pixels[source + x];
+                    rgba[target + x + 3] = pixels[source + x + 3];
                 }
             }
-            return bitmap;
+            return new PixelImage(width, height, rgba);
+        }
+
+        private static void ThrowIfSwitch(AssetItem item, AssetTypeValueField fields)
+        {
+            AssetTypeValueField blob = fields["m_PlatformBlob"];
+            if (item.File.Instance.file.Metadata.TargetPlatform == 38 && !blob.IsDummy && blob["Array"].AsByteArray.Length > 0)
+                throw new NotSupportedException("As texturas da Nintendo Switch ainda não são suportadas.");
         }
 
         // devolve pixéis BGRA
-        private static byte[] DecodePixels(byte[] data, TextureFormat format, int width, int height)
+        internal static byte[] DecodePixels(byte[] data, TextureFormat format, int width, int height)
         {
             int count = width * height;
             int bytesPerPixel = format switch
@@ -307,12 +292,8 @@ namespace UABEAndroid
             switch (item.TypeName)
             {
                 case "Texture2D":
-                {
-                    using Bitmap bitmap = DecodeTexture(item, out _);
-                    using FileStream output = File.Create(path);
-                    bitmap.Save(output);
+                    DecodeTexture(item, out _).SavePng(path);
                     return "png";
-                }
                 case "AudioClip":
                     return ExportAudio(item, path);
                 case "VideoClip":
@@ -329,6 +310,15 @@ namespace UABEAndroid
                 case "TextAsset":
                     File.WriteAllBytes(path, GetText(item));
                     return "txt";
+                case "Font":
+                {
+                    byte[] font = GetFont(item);
+                    File.WriteAllBytes(path, font);
+                    return font.Length > 4 && font[0] == 'O' && font[1] == 'T' && font[2] == 'T' && font[3] == 'O' ? "otf" : "ttf";
+                }
+                case "Mesh":
+                    ReadMesh(item).SaveGlb(path);
+                    return "glb";
                 default:
                     ExportRaw(item, path);
                     return "dat";

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 using UABEAvalonia;
@@ -17,11 +18,15 @@ namespace UABEAndroid
         public byte[]? Replacement { get; set; }
         // preenchido apenas para recursos soltos, fora de um bundle
         public string? DiskPath { get; init; }
+        // ficheiro acrescentado ao bundle nesta sessão
+        public bool IsNew { get; init; }
 
         public long CurrentLength => Replacement?.LongLength ?? Length;
         public bool IsResource => Name.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) ||
                                   Name.EndsWith(".resource", StringComparison.OrdinalIgnoreCase);
     }
+
+    public record AddedAsset(int ClassId, ushort MonoId);
 
     public class OpenAssetsFile
     {
@@ -31,6 +36,11 @@ namespace UABEAndroid
         public string? UnityVersionOverride { get; set; }
         // alterações pendentes por Path ID; o ficheiro original nunca é modificado
         public Dictionary<long, byte[]> Changes { get; } = new Dictionary<long, byte[]>();
+        // assets criados nesta sessão (os dados estão em Changes)
+        public Dictionary<long, AddedAsset> Added { get; } = new Dictionary<long, AddedAsset>();
+
+        // alterado desde a última vez que foi guardado
+        public bool Dirty { get; set; }
 
         public OpenAssetsFile(string name, AssetsFileInstance instance, BundleEntry? entry)
         {
@@ -53,6 +63,8 @@ namespace UABEAndroid
     {
         private readonly AssetsManager am = new AssetsManager();
         private readonly string directory;
+        private readonly string classDataPath;
+        private readonly List<Stream> streams = new List<Stream>();
         private BundleFileInstance? bundle;
 
         public List<BundleEntry> Entries { get; } = new List<BundleEntry>();
@@ -60,15 +72,38 @@ namespace UABEAndroid
         public bool IsBundle => bundle != null;
         public string BundleName => bundle?.name ?? "";
 
+        // espaço livre (em bytes) na pasta indicada; definido pela aplicação Android
+        public static Func<string, long>? FreeSpace { get; set; }
+
         public bool HasUnsavedChanges { get; private set; }
         // muda a cada alteração, para as tabelas saberem quando se redesenhar
         public int Revision { get; private set; }
 
-        public AssetSession(string directory)
+        public AssetSession(string directory, string classDataPath)
         {
             this.directory = directory;
-            am.LoadClassPackage(App.ClassDataPath);
+            this.classDataPath = classDataPath;
+            Directory.CreateDirectory(directory);
+            am.LoadClassPackage(classDataPath);
         }
+
+        private void Changed()
+        {
+            HasUnsavedChanges = true;
+            Revision++;
+        }
+
+        public void EnsureSpace(long needed)
+        {
+            long? free = FreeSpace?.Invoke(directory);
+            if (free != null && free < needed + 20 * 1024 * 1024)
+            {
+                throw new IOException($"Falta espaço livre no telemóvel: são precisos cerca de {needed / 1048576 + 20} MB " +
+                                      $"e há {free / 1048576} MB.");
+            }
+        }
+
+        private string NewTempPath() => Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part");
 
         public void Open(IReadOnlyList<string> paths)
         {
@@ -121,7 +156,9 @@ namespace UABEAndroid
             {
                 // descomprimir para ficheiro poupa memória no telemóvel
                 AssetBundleFile packed = bundle.file;
-                FileStream unpackedStream = File.Open(Path.Combine(directory, "unpacked.bundle"), FileMode.Create);
+                EnsureSpace(packed.BlockAndDirInfo.BlockInfos.Sum(b => (long)b.DecompressedSize));
+                FileStream unpackedStream = File.Open(NewTempPath(), FileMode.Create);
+                streams.Add(unpackedStream);
                 packed.Unpack(new AssetsFileWriter(unpackedStream));
                 unpackedStream.Position = 0;
 
@@ -129,6 +166,9 @@ namespace UABEAndroid
                 unpacked.Read(new AssetsFileReader(unpackedStream));
                 packed.Close();
                 bundle.file = unpacked;
+                // a cópia comprimida já não é precisa
+                if (Path.GetFullPath(path).StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar))
+                    File.Delete(path);
             }
 
             foreach (var info in bundle.file.BlockAndDirInfo.DirectoryInfos)
@@ -143,34 +183,28 @@ namespace UABEAndroid
             }
         }
 
-        private byte[] ReadEntry(BundleEntry entry)
+        private void WriteEntry(BundleEntry entry, Stream output)
         {
             if (entry.Replacement != null)
-                return entry.Replacement;
-
-            if (entry.Length > int.MaxValue)
-                throw new InvalidOperationException("Este ficheiro é demasiado grande.");
-
-            Stream stream = bundle!.file.DataReader.BaseStream;
-            stream.Position = entry.Offset;
-            byte[] data = new byte[entry.Length];
-            stream.ReadExactly(data);
-            return data;
+                output.Write(entry.Replacement, 0, entry.Replacement.Length);
+            else if (entry.DiskPath != null)
+            {
+                using FileStream input = File.OpenRead(entry.DiskPath);
+                input.CopyTo(output);
+            }
+            else
+                CopyRange(bundle!.file.DataReader.BaseStream, entry.Offset, entry.Length, output);
         }
 
         public void ExportEntry(BundleEntry entry, string path)
         {
             OpenAssetsFile? open = Files.FirstOrDefault(f => f.Entry == entry && f.Changes.Count > 0);
             if (open != null)
-                File.WriteAllBytes(path, BuildAssetsData(open));
-            else if (entry.Replacement != null)
-                File.WriteAllBytes(path, entry.Replacement);
-            else if (entry.DiskPath != null)
-                File.Copy(entry.DiskPath, path, true);
+                SaveAssetsFile(open, path);
             else
             {
                 using FileStream output = File.Create(path);
-                CopyRange(bundle!.file.DataReader.BaseStream, entry.Offset, entry.Length, output);
+                WriteEntry(entry, output);
             }
         }
 
@@ -184,8 +218,25 @@ namespace UABEAndroid
             }
 
             entry.Replacement = data;
-            HasUnsavedChanges = true;
-            Revision++;
+            Changed();
+        }
+
+        public BundleEntry AddEntry(string name, byte[] data)
+        {
+            if (bundle == null)
+                throw new InvalidOperationException("Só é possível adicionar ficheiros a um bundle.");
+            if (Entries.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException($"Já existe um ficheiro chamado {name}.");
+
+            using MemoryStream stream = new MemoryStream(data);
+            BundleEntry entry = new BundleEntry
+            {
+                Name = name, IsNew = true, Replacement = data, Length = data.Length,
+                IsSerialized = data.Length >= 0x40 && DetectType(stream) == DetectedFileType.AssetsFile
+            };
+            Entries.Add(entry);
+            Changed();
+            return entry;
         }
 
         public OpenAssetsFile? OpenEntry(BundleEntry entry)
@@ -194,9 +245,16 @@ namespace UABEAndroid
             if (existing != null)
                 return existing;
 
-            MemoryStream stream = new MemoryStream(ReadEntry(entry));
-            if (DetectType(stream) != DetectedFileType.AssetsFile)
+            // para um ficheiro temporário em vez da memória
+            EnsureSpace(entry.CurrentLength);
+            FileStream stream = File.Open(NewTempPath(), FileMode.Create);
+            WriteEntry(entry, stream);
+            stream.Position = 0;
+            if (stream.Length < 0x20 || DetectType(stream) != DetectedFileType.AssetsFile)
+            {
+                stream.Dispose();
                 return null;
+            }
 
             string memoryPath = Path.Combine(bundle!.path, entry.Name);
             AssetsFileInstance inst = am.LoadAssetsFile(stream, memoryPath, false);
@@ -248,12 +306,38 @@ namespace UABEAndroid
                 ReadName(item);
                 items.Add(item);
             }
+
+            foreach (var added in file.Added)
+                items.Add(CreateAddedItem(file, added.Key));
+
             return items;
+        }
+
+        private AssetItem CreateAddedItem(OpenAssetsFile file, long pathId)
+        {
+            AddedAsset added = file.Added[pathId];
+            byte[] data = file.Changes[pathId];
+            AssetContainer container = new AssetContainer(new AssetsFileReader(new MemoryStream(data)), 0, pathId,
+                                                          added.ClassId, added.MonoId, (uint)data.Length, file.Instance);
+            AssetItem item = new AssetItem { File = file, Container = container };
+            ReadName(item);
+            return item;
+        }
+
+        // Atualiza um item que foi alterado através de outra instância (ex.: a lista do bundle).
+        public void Sync(AssetItem item)
+        {
+            if (item.File.Changes.TryGetValue(item.Container.PathId, out byte[]? data))
+            {
+                item.Container = WithData(item.Container, data);
+                ReadName(item);
+            }
         }
 
         private static AssetContainer WithData(AssetContainer container, byte[] data)
         {
             AssetsFileReader reader = new AssetsFileReader(new MemoryStream(data));
+            reader.BigEndian = container.FileReader!.BigEndian;
             return new AssetContainer(reader, 0, container.PathId, container.ClassId, container.MonoId,
                                       (uint)data.Length, container.FileInstance);
         }
@@ -305,29 +389,39 @@ namespace UABEAndroid
                                            cont.ClassId, cont.MonoId, AssetReadFlags.None);
         }
 
+        private static bool IsScript(AssetContainer cont) =>
+            cont.ClassId == (int)AssetClassID.MonoBehaviour || cont.ClassId < 0;
+
         // Sem árvore de tipos, os campos de um MonoBehaviour exigem as DLL do jogo,
         // que esta versão ainda não carrega. Um dump incompleto estragaria o asset.
         public bool SupportsDump(AssetItem item)
         {
-            bool isScript = item.Container.ClassId == (int)AssetClassID.MonoBehaviour || item.Container.ClassId < 0;
-            return !isScript || item.File.Instance.file.Metadata.TypeTreeEnabled;
+            return !IsScript(item.Container) || item.File.Instance.file.Metadata.TypeTreeEnabled;
         }
 
         private AssetTypeValueField ReadFields(AssetItem item)
         {
             AssetContainer cont = item.Container;
             RefTypeManager? refManager = null;
-            if (cont.ClassId == (int)AssetClassID.MonoBehaviour || cont.ClassId < 0)
+            if (IsScript(cont))
                 refManager = am.GetRefTypeManager(cont.FileInstance);
 
             return GetTemplate(cont).MakeValue(cont.FileReader, cont.FilePosition, refManager);
         }
 
+        public byte[] GetRawData(AssetItem item)
+        {
+            AssetContainer cont = item.Container;
+            Stream stream = cont.FileReader!.BaseStream;
+            stream.Position = cont.FilePosition;
+            byte[] data = new byte[cont.Size];
+            stream.ReadExactly(data);
+            return data;
+        }
+
         public void ExportRaw(AssetItem item, string path)
         {
-            using FileStream stream = File.Create(path);
-            AssetContainer cont = item.Container;
-            new AssetImportExport().DumpRawAsset(stream, cont.FileReader!, cont.FilePosition, cont.Size);
+            File.WriteAllBytes(path, GetRawData(item));
         }
 
         public void ExportDump(AssetItem item, string path, bool json)
@@ -368,24 +462,43 @@ namespace UABEAndroid
         public void ImportText(AssetItem item, string path)
         {
             AssetTypeValueField fields = ReadFields(item);
-            fields["m_Script"].AsByteArray = File.ReadAllBytes(path);
+            fields["m_Script"].AsByteArray = ConvertText(File.ReadAllBytes(path), fields["m_Script"].AsByteArray);
             Apply(item, fields.WriteToByteArray());
         }
+
+        // Adapta a codificação do ficheiro escolhido à do texto original (UTF-8, com ou sem BOM).
+        public static byte[] ConvertText(byte[] data, byte[] original)
+        {
+            if (data.Length >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)))
+            {
+                // ficheiros UTF-16 (por exemplo do Bloco de Notas) passam a UTF-8, se o original não for UTF-16
+                bool originalUtf16 = original.Length >= 2 &&
+                    ((original[0] == 0xFF && original[1] == 0xFE) || (original[0] == 0xFE && original[1] == 0xFF));
+                if (!originalUtf16)
+                {
+                    Encoding encoding = data[0] == 0xFF ? Encoding.Unicode : Encoding.BigEndianUnicode;
+                    data = Encoding.UTF8.GetBytes(encoding.GetString(data, 2, data.Length - 2));
+                }
+            }
+
+            bool hasBom = HasUtf8Bom(data), wantsBom = HasUtf8Bom(original);
+            if (hasBom && !wantsBom && original.Length > 0)
+                return data.Skip(3).ToArray();
+            if (!hasBom && wantsBom)
+                return new byte[] { 0xEF, 0xBB, 0xBF }.Concat(data).ToArray();
+            return data;
+        }
+
+        private static bool HasUtf8Bom(byte[] data) =>
+            data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF;
 
         private void Apply(AssetItem item, byte[] data)
         {
             item.File.Changes[item.Container.PathId] = data;
+            item.File.Dirty = true;
             item.Container = WithData(item.Container, data);
             ReadName(item);
-            HasUnsavedChanges = true;
-            Revision++;
-        }
-
-        private static byte[] BuildAssetsData(OpenAssetsFile file)
-        {
-            using MemoryStream stream = new MemoryStream();
-            WriteAssets(file, new AssetsFileWriter(stream));
-            return stream.ToArray();
+            Changed();
         }
 
         private static void WriteAssets(OpenAssetsFile file, AssetsFileWriter writer)
@@ -400,49 +513,150 @@ namespace UABEAndroid
                     replacers.Add(AssetImportExport.CreateAssetReplacer(cont, data));
                 }
             }
+            foreach (var added in file.Added)
+            {
+                replacers.Add(new AssetsReplacerFromMemory(added.Key, added.Value.ClassId, added.Value.MonoId,
+                                                           file.Changes[added.Key]));
+            }
             assets.Write(writer, 0, replacers);
         }
 
         public void SaveAssetsFile(OpenAssetsFile file, string path)
         {
-            using FileStream stream = File.Create(path);
-            using AssetsFileWriter writer = new AssetsFileWriter(stream);
-            WriteAssets(file, writer);
+            using (FileStream stream = File.Create(path))
+            using (AssetsFileWriter writer = new AssetsFileWriter(stream))
+            {
+                WriteAssets(file, writer);
+            }
+            VerifyAssets(file, path);
+        }
+
+        // Reabre o que foi escrito e confirma que todos os assets estão lá e as alterações batem certo.
+        private void VerifyAssets(OpenAssetsFile file, string path)
+        {
+            AssetsManager check = new AssetsManager();
+            try
+            {
+                AssetsFileInstance written = check.LoadAssetsFile(path, false);
+                VerifyAssets(file, written.file);
+            }
+            finally
+            {
+                check.UnloadAllAssetsFiles(true);
+            }
+        }
+
+        private static void VerifyAssets(OpenAssetsFile file, AssetsFile written)
+        {
+            written.GenerateQuickLookup();
+            int expected = file.Instance.file.AssetInfos.Count + file.Added.Count;
+            if (written.AssetInfos.Count != expected)
+                throw new InvalidDataException($"Verificação falhou: esperados {expected} assets, gravados {written.AssetInfos.Count}.");
+
+            foreach (var change in file.Changes)
+            {
+                AssetFileInfo info = written.GetAssetInfo(change.Key)
+                    ?? throw new InvalidDataException($"Verificação falhou: falta o asset {change.Key}.");
+                byte[] data = new byte[info.ByteSize];
+                Stream stream = written.Reader.BaseStream;
+                stream.Position = info.AbsoluteByteStart;
+                stream.ReadExactly(data);
+                if (!data.AsSpan().SequenceEqual(change.Value))
+                    throw new InvalidDataException($"Verificação falhou: o asset {change.Key} não foi gravado corretamente.");
+            }
         }
 
         public void SaveBundle(string path, bool compress)
         {
-            List<BundleReplacer> replacers = new List<BundleReplacer>();
-            foreach (BundleEntry entry in Entries)
-            {
-                OpenAssetsFile? open = Files.FirstOrDefault(f => f.Entry == entry && f.Changes.Count > 0);
-                byte[]? data = open != null ? BuildAssetsData(open) : entry.Replacement;
-                if (data != null)
-                    replacers.Add(new BundleReplacerFromMemory(entry.Name, entry.Name, entry.IsSerialized, data, -1));
-            }
-
+            List<string> temporary = new List<string>();
+            List<FileStream> opened = new List<FileStream>();
             string uncompressedPath = compress ? path + ".tmp" : path;
-            using (FileStream stream = File.Create(uncompressedPath))
-            using (AssetsFileWriter writer = new AssetsFileWriter(stream))
-            {
-                bundle!.file.Write(writer, replacers);
-            }
-
-            if (!compress)
-                return;
-
-            AssetBundleFile written = new AssetBundleFile();
-            written.Read(new AssetsFileReader(File.OpenRead(uncompressedPath)));
+            long total = Entries.Sum(e => e.CurrentLength);
+            // cópias temporárias dos ficheiros alterados, saída e verificação
+            EnsureSpace(total * (compress ? 3 : 2));
             try
             {
-                using FileStream stream = File.Create(path);
-                using AssetsFileWriter writer = new AssetsFileWriter(stream);
-                written.Pack(written.Reader, writer, AssetBundleCompressionType.LZ4, true, new NoProgress());
+                List<BundleReplacer> replacers = new List<BundleReplacer>();
+                Dictionary<string, long> expected = new Dictionary<string, long>();
+                foreach (BundleEntry entry in Entries)
+                {
+                    expected[entry.Name] = entry.CurrentLength;
+                    OpenAssetsFile? open = Files.FirstOrDefault(f => f.Entry == entry && f.Changes.Count > 0);
+                    if (open != null)
+                    {
+                        // os ficheiros alterados vão para disco, não para a memória
+                        string part = NewTempPath();
+                        temporary.Add(part);
+                        SaveAssetsFile(open, part);
+                        FileStream stream = File.OpenRead(part);
+                        opened.Add(stream);
+                        expected[entry.Name] = stream.Length;
+                        replacers.Add(new BundleReplacerFromStream(entry.Name, entry.Name, true, stream, 0, stream.Length));
+                    }
+                    else if (entry.Replacement != null)
+                    {
+                        replacers.Add(new BundleReplacerFromMemory(entry.Name, entry.Name, entry.IsSerialized,
+                                                                   entry.Replacement, -1));
+                    }
+                }
+
+                using (FileStream stream = File.Create(uncompressedPath))
+                using (AssetsFileWriter writer = new AssetsFileWriter(stream))
+                {
+                    bundle!.file.Write(writer, replacers);
+                }
+
+                if (compress)
+                {
+                    AssetBundleFile written = new AssetBundleFile();
+                    written.Read(new AssetsFileReader(File.OpenRead(uncompressedPath)));
+                    try
+                    {
+                        using FileStream stream = File.Create(path);
+                        using AssetsFileWriter writer = new AssetsFileWriter(stream);
+                        written.Pack(written.Reader, writer, AssetBundleCompressionType.LZ4, true, new NoProgress());
+                    }
+                    finally
+                    {
+                        written.Close();
+                    }
+                }
+
+                VerifyBundle(path, expected);
             }
             finally
             {
-                written.Close();
-                File.Delete(uncompressedPath);
+                foreach (FileStream stream in opened)
+                    stream.Dispose();
+                foreach (string part in temporary)
+                    File.Delete(part);
+                if (compress)
+                    File.Delete(uncompressedPath);
+            }
+        }
+
+        private void VerifyBundle(string path, Dictionary<string, long> expected)
+        {
+            string copy = Path.Combine(directory, "verificacao");
+            Directory.CreateDirectory(copy);
+            using AssetSession check = new AssetSession(copy, classDataPath);
+            check.Open(new[] { path });
+
+            if (check.Entries.Count != expected.Count)
+                throw new InvalidDataException("Verificação falhou: o número de ficheiros no bundle não coincide.");
+
+            foreach (BundleEntry entry in check.Entries)
+            {
+                if (!expected.TryGetValue(entry.Name, out long length) || length != entry.Length)
+                    throw new InvalidDataException($"Verificação falhou em {entry.Name}.");
+
+                OpenAssetsFile? original = Files.FirstOrDefault(f => f.Entry?.Name == entry.Name && f.Changes.Count > 0);
+                if (original != null)
+                {
+                    OpenAssetsFile written = check.OpenEntry(entry)
+                        ?? throw new InvalidDataException($"Verificação falhou: {entry.Name} deixou de ser legível.");
+                    VerifyAssets(original, written.Instance.file);
+                }
             }
         }
 
@@ -455,13 +669,15 @@ namespace UABEAndroid
         {
             am.UnloadAllAssetsFiles(true);
             am.UnloadAllBundleFiles();
+            foreach (Stream stream in streams)
+                stream.Dispose();
             try
             {
                 Directory.Delete(directory, true);
             }
             catch (IOException)
             {
-                // a cache é limpa pelo Android se for preciso
+                // a cache é limpa no próximo arranque
             }
         }
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
@@ -17,7 +18,7 @@ using Avalonia.Threading;
 namespace UABEAndroid
 {
     // Navegação de um ecrã de cada vez: início -> bundle -> tabelas de assets -> asset
-    public class MainView : UserControl
+    public partial class MainView : UserControl
     {
         private const int PreviewLimit = 20000;
 
@@ -47,8 +48,10 @@ namespace UABEAndroid
         private TopLevel? topLevel;
         private Bitmap? preview;
         private bool busy;
-        private bool confirmingClose;
         private bool compressBundle = true;
+        // a lista de assets de cada ficheiro aberto, para lhe acrescentar cópias e itens novos
+        private readonly Dictionary<OpenAssetsFile, List<AssetItem>> openLists = new Dictionary<OpenAssetsFile, List<AssetItem>>();
+        private Control? containerPage;
 
         public MainView()
         {
@@ -153,20 +156,45 @@ namespace UABEAndroid
             // voltar ao início fecha o ficheiro
             if (history.Count == 2 && session != null)
             {
-                if (session.HasUnsavedChanges && !confirmingClose)
+                if (session.HasUnsavedChanges)
                 {
-                    confirmingClose = true;
-                    Status("Há alterações por guardar. Toca outra vez em voltar para as descartar.");
+                    Status("");
+                    Navigate("Alterações por guardar", BuildDiscardPrompt);
                     return;
                 }
-                session.Dispose();
-                session = null;
+                CloseSession();
             }
 
-            confirmingClose = false;
             Status("");
             history.Pop();
             Refresh();
+        }
+
+        private void CloseSession()
+        {
+            session?.Dispose();
+            session = null;
+            openLists.Clear();
+            containerPage = null;
+        }
+
+        private Control BuildDiscardPrompt()
+        {
+            Button stay = Ui.Button("Continuar a editar", true);
+            stay.Click += (_, _) => GoBack();
+            Button discard = Ui.Button("Fechar sem guardar");
+            discard.Click += (_, _) =>
+            {
+                CloseSession();
+                while (history.Count > 1)
+                    history.Pop();
+                Status("");
+                Refresh();
+            };
+            return Ui.Page(
+                Ui.Card(Ui.Text("Fizeste alterações que ainda não foram guardadas. Se fechares agora, perdem-se. " +
+                                "Para guardar, continua e usa o botão \"Guardar\".")),
+                stay, discard);
         }
 
         // ---------- ecrãs ----------
@@ -180,10 +208,11 @@ namespace UABEAndroid
             StackPanel kinds = Ui.Column(10);
             foreach ((string type, string label) in new[]
                      {
-                         ("Texture2D", "Imagens: ver e exportar em PNG"),
-                         ("AudioClip", "Áudio: exportar"),
-                         ("TextAsset", "Texto: exportar e importar"),
-                         ("Assets", "Bundles e assets: dumps e dados em bruto")
+                         ("Texture2D", "Imagens: ver, exportar e substituir por PNG"),
+                         ("Mesh", "Modelos 3D: ver e exportar em GLB ou OBJ"),
+                         ("TextAsset", "Texto e fontes: exportar e substituir"),
+                         ("AudioClip", "Áudio e vídeo: exportar"),
+                         ("Assets", "Duplicar, adicionar e pesquisar no conteúdo")
                      })
             {
                 StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -202,19 +231,20 @@ namespace UABEAndroid
         {
             AssetSession current = session!;
 
-            Control? footer = null;
+            StackPanel panel = Ui.Column(8);
+            Button search = PageButton("Pesquisar conteúdo", "Pesquisar no conteúdo", BuildSearch);
             List<BundleEntry> entries = current.Entries.ToList();
             if (current.IsBundle)
             {
-                StackPanel panel = Ui.Column(4);
                 CheckBox compress = new CheckBox { Content = "Comprimir ao guardar (LZ4)", IsChecked = compressBundle };
                 compress.IsCheckedChanged += (_, _) => compressBundle = compress.IsChecked == true;
+                panel.Children.Add(Ui.Row(search, ActionButton("Adicionar ficheiro", AddBundleFile)));
                 panel.Children.Add(compress);
                 panel.Children.Add(ActionButton("Guardar bundle como…", SaveBundle, true));
-                footer = new Border { Background = Ui.Surface, Padding = new Thickness(12), Child = panel };
             }
             else
             {
+                panel.Children.Add(search);
                 // ficheiros soltos: os de assets aparecem ao lado dos recursos
                 entries.InsertRange(0, current.Files.Select(f => new BundleEntry
                 {
@@ -222,6 +252,7 @@ namespace UABEAndroid
                 }));
             }
 
+            Control footer = new Border { Background = Ui.Surface, Padding = new Thickness(12), Child = panel };
             return new GroupedTable<BundleEntry>(
                 entries,
                 entry => new TableRow(EntryGroup(entry), entry.Name + (entry.Replacement != null ? " •" : ""),
@@ -285,6 +316,11 @@ namespace UABEAndroid
                 Export(SafeName(entry.Name), path => session!.ExportEntry(entry, path))));
             if (session!.IsBundle)
             {
+                if (session.Files.Any(f => f.Entry == entry && f.Changes.Count > 0))
+                {
+                    controls.Add(Ui.Text("Atenção: substituir o ficheiro inteiro apaga as alterações que fizeste aos assets dele.",
+                                         13, false, Ui.Muted));
+                }
                 controls.Add(ActionButton("Substituir ficheiro", () =>
                     Import(path => session!.ReplaceEntry(entry, File.ReadAllBytes(path)))));
             }
@@ -308,35 +344,49 @@ namespace UABEAndroid
         private Control BuildAssetTable(OpenAssetsFile file, List<AssetItem> items)
         {
             AssetSession current = session!;
-            Control? footer = null;
+            StackPanel panel = Ui.Column(8);
+            panel.Children.Add(Ui.Row(
+                ActionButton("Adicionar", () => AddAsset(file)),
+                PageButton("Pesquisar conteúdo", "Pesquisar no conteúdo", BuildSearch)));
             if (!current.IsBundle)
-            {
-                footer = new Border
-                {
-                    Background = Ui.Surface, Padding = new Thickness(12),
-                    Child = ActionButton("Guardar ficheiro como…", () => SaveAssetsFile(file), true)
-                };
-            }
+                panel.Children.Add(ActionButton("Guardar ficheiro como…", () => SaveAssetsFile(file), true));
 
             return new GroupedTable<AssetItem>(
                 items,
                 item => new TableRow(item.TypeName, item.Name + (item.IsModified ? " •" : ""),
                                      $"ID {item.Container.PathId}", item.Container.Size),
                 item => Navigate(item.Name, () => BuildAsset(item)),
-                chosen => ShowExport(new[]
-                {
-                    new ExportFormat("Convertido (PNG, áudio, vídeo, texto; resto em .dat)",
-                        chosen.Select(i => new ExportJob(BaseName(i), path => $"{BaseName(i)}.{current.ExportConverted(i, path)}")).ToList()),
-                    new ExportFormat("Dump de texto (.txt)", chosen.Select(i => DumpJob(current, i, false)).ToList()),
-                    new ExportFormat("Dump JSON (.json)", chosen.Select(i => DumpJob(current, i, true)).ToList()),
-                    new ExportFormat("Dados em bruto (.dat)", chosen.Select(i => new ExportJob(BaseName(i), path =>
-                    {
-                        current.ExportRaw(i, path);
-                        return BaseName(i) + ".dat";
-                    })).ToList())
-                }),
+                chosen => ShowExport(AssetFormats(current, chosen)),
                 () => current.Revision,
-                footer);
+                new Border { Background = Ui.Surface, Padding = new Thickness(12), Child = panel });
+        }
+
+        private static List<ExportFormat> AssetFormats(AssetSession current, IReadOnlyList<AssetItem> chosen)
+        {
+            List<ExportFormat> formats = new List<ExportFormat>
+            {
+                new ExportFormat("Convertido (PNG, GLB, áudio, vídeo, texto, fontes; resto em .dat)",
+                    chosen.Select(i => new ExportJob(BaseName(i), path => $"{BaseName(i)}.{current.ExportConverted(i, path)}")).ToList()),
+                new ExportFormat("Dump de texto (.txt)", chosen.Select(i => DumpJob(current, i, false)).ToList()),
+                new ExportFormat("Dump JSON (.json)", chosen.Select(i => DumpJob(current, i, true)).ToList()),
+                new ExportFormat("Dados em bruto (.dat)", chosen.Select(i => new ExportJob(BaseName(i), path =>
+                {
+                    current.ExportRaw(i, path);
+                    return BaseName(i) + ".dat";
+                })).ToList())
+            };
+
+            List<AssetItem> meshes = chosen.Where(i => i.TypeName == "Mesh").ToList();
+            if (meshes.Count > 0)
+            {
+                formats.Insert(1, new ExportFormat($"Só os modelos 3D, em OBJ ({meshes.Count})",
+                    meshes.Select(i => new ExportJob(BaseName(i), path =>
+                    {
+                        current.ReadMesh(i).SaveObj(path);
+                        return BaseName(i) + ".obj";
+                    })).ToList()));
+            }
+            return formats;
         }
 
         private static string BaseName(AssetItem item) => SafeName($"{item.Name}-{item.File.Name}-{item.Container.PathId}");
@@ -377,6 +427,7 @@ namespace UABEAndroid
         private Control BuildAsset(AssetItem item)
         {
             AssetSession current = session!;
+            current.Sync(item);
             string baseName = BaseName(item);
 
             StackPanel info = Ui.Column(6);
@@ -401,6 +452,7 @@ namespace UABEAndroid
                 };
                 controls.Add(Ui.Card(holder));
                 controls.Add(ActionButton("Exportar imagem (.png)", () => ExportConverted(item), true));
+                controls.Add(ActionButton("Substituir por imagem (PNG, JPG…)", () => Replace(item)));
                 // só depois de o ecrã estar montado, para o carregamento bloquear outras ações
                 Dispatcher.UIThread.Post(() => _ = LoadPreview(item, holder), DispatcherPriority.Background);
             }
@@ -415,7 +467,7 @@ namespace UABEAndroid
             else if (item.TypeName == "TextAsset")
             {
                 controls.Add(ActionButton("Exportar texto", () => ExportConverted(item), true));
-                controls.Add(ActionButton("Importar texto", () => Import(path => current.ImportText(item, path))));
+                controls.Add(ActionButton("Substituir texto", () => Replace(item)));
                 try
                 {
                     byte[] data = current.GetText(item);
@@ -430,6 +482,21 @@ namespace UABEAndroid
                     controls.Add(Ui.Text("Sem pré-visualização: " + ex.Message));
                 }
             }
+
+            else if (item.TypeName == "Font")
+            {
+                controls.Add(ActionButton("Exportar fonte", () => ExportConverted(item), true));
+                controls.Add(ActionButton("Substituir fonte (TTF/OTF)", () => Replace(item)));
+            }
+            else if (item.TypeName == "Mesh")
+            {
+                controls.Add(ActionButton("Ver modelo 3D", () => ShowMesh(item), true));
+                controls.Add(ActionButton("Exportar modelo (.glb)", () => ExportConverted(item)));
+                controls.Add(ActionButton("Exportar modelo (.obj)", () =>
+                    Export(baseName + ".obj", path => current.ReadMesh(item).SaveObj(path))));
+            }
+
+            controls.Add(PageButton("Duplicar", "Duplicar", () => BuildDuplicate(item)));
 
             controls.Add(Ui.Text("AVANÇADO", 11, true, Ui.Muted));
             if (current.SupportsDump(item))
@@ -448,8 +515,7 @@ namespace UABEAndroid
 
             controls.Add(ActionButton("Exportar dados em bruto (.dat)", () =>
                 Export(baseName + ".dat", path => current.ExportRaw(item, path))));
-            controls.Add(ActionButton("Importar dados em bruto (.dat)", () =>
-                Import(path => current.ImportRaw(item, path))));
+            controls.Add(ActionButton("Importar dados em bruto (.dat)", () => Replace(item, true)));
 
             return Ui.Page(controls.ToArray());
         }
@@ -465,11 +531,15 @@ namespace UABEAndroid
             SetBusy(true);
             try
             {
-                (Bitmap bitmap, string description) = await Task.Run(() =>
+                (PixelImage image, string description) = await Task.Run(() =>
                 {
-                    Bitmap result = current.DecodeTexture(item, out string text);
-                    return (result, text);
+                    PixelImage full = current.DecodeTexture(item, out string text);
+                    // a pré-visualização não precisa de mais de 1024 pixéis
+                    double scale = Math.Min(1.0, 1024.0 / Math.Max(full.Width, full.Height));
+                    PixelImage small = full.Resize(Math.Max(1, (int)(full.Width * scale)), Math.Max(1, (int)(full.Height * scale)));
+                    return (small, text);
                 });
+                Bitmap bitmap = Ui.ToBitmap(image);
                 preview?.Dispose();
                 preview = bitmap;
 
@@ -536,9 +606,7 @@ namespace UABEAndroid
             {
                 IStorageFile target = await folders[0].CreateFileAsync(name)
                     ?? throw new IOException("não foi possível criar o ficheiro");
-                await using Stream output = await target.OpenWriteAsync();
-                await using FileStream input = File.OpenRead(temp);
-                await input.CopyToAsync(output);
+                await CopyToStorage(temp, target);
             });
         }
 
@@ -619,24 +687,20 @@ namespace UABEAndroid
             if (picked.Count == 0)
                 return;
 
-            session?.Dispose();
-            session = null;
+            CloseSession();
 
             string directory = Path.Combine(App.WorkDirectory, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
 
-            List<string> paths = new List<string>();
-            foreach (IStorageFile file in picked)
-            {
-                string path = Path.Combine(directory, SafeName(file.Name));
-                await CopyFromStorage(file, path);
-                paths.Add(path);
-            }
-
-            AssetSession opened = new AssetSession(directory);
+            AssetSession opened = new AssetSession(directory, App.ClassDataPath);
             try
             {
-                await Task.Run(() => opened.Open(paths));
+                long total = 0;
+                foreach (IStorageFile file in picked)
+                    total += (long)((await file.GetBasicPropertiesAsync()).Size ?? 0);
+                opened.EnsureSpace(total);
+
+                await CopyAndOpen(opened, picked, directory);
             }
             catch
             {
@@ -649,13 +713,26 @@ namespace UABEAndroid
             if (opened.IsBundle || opened.Files.Count > 1 || opened.Entries.Count > 0)
             {
                 // a mesma tabela é reutilizada, para manter a pesquisa e a posição
-                Control? container = null;
-                Navigate(opened.IsBundle ? opened.BundleName : "Ficheiros", () => container ??= BuildContainer());
+                containerPage = null;
+                Navigate(opened.IsBundle ? opened.BundleName : "Ficheiros", () => containerPage ??= BuildContainer());
             }
             else
             {
                 await ShowAssets(opened.Files[0]);
             }
+        }
+
+        private async Task CopyAndOpen(AssetSession opened, IReadOnlyList<IStorageFile> picked, string directory)
+        {
+            List<string> paths = new List<string>();
+            foreach (IStorageFile file in picked)
+            {
+                string path = Path.Combine(directory, SafeName(file.Name));
+                await CopyFromStorage(file, path);
+                paths.Add(path);
+            }
+
+            await Task.Run(() => opened.Open(paths));
         }
 
         private async Task OpenEntry(BundleEntry entry)
@@ -705,6 +782,7 @@ namespace UABEAndroid
                 List<AssetItem> items = await Task.Run(() => current.ListAssets(file, version));
                 if (replacePage)
                     history.Pop();
+                openLists[file] = items;
                 // a mesma tabela é reutilizada, para manter a pesquisa e a posição
                 Control? table = null;
                 Navigate(file.Name, () => table ??= BuildAssetTable(file, items));
@@ -722,7 +800,11 @@ namespace UABEAndroid
             AssetSession current = session!;
             bool compress = compressBundle;
             if (await Export(current.BundleName, path => current.SaveBundle(path, compress)))
+            {
+                foreach (OpenAssetsFile file in current.Files)
+                    file.Dirty = false;
                 current.MarkSaved();
+            }
         }
 
         private async Task SaveAssetsFile(OpenAssetsFile file)
@@ -730,8 +812,8 @@ namespace UABEAndroid
             AssetSession current = session!;
             if (await Export(file.Name, path => current.SaveAssetsFile(file, path)))
             {
-                // com vários ficheiros abertos, só fica tudo guardado se houver um único alterado
-                if (current.Files.Count(f => f.Changes.Count > 0) <= 1)
+                file.Dirty = false;
+                if (current.Files.All(f => !f.Dirty))
                     current.MarkSaved();
             }
         }
@@ -778,14 +860,27 @@ namespace UABEAndroid
             if (target == null)
                 return false;
 
+            await CopyToStorage(temp, target);
+            Status("Guardado e confirmado: " + target.Name);
+            return true;
+        }
+
+        // Escreve no destino e volta a lê-lo, para confirmar que ficou igual.
+        private static async Task CopyToStorage(string path, IStorageFile target)
+        {
             await using (Stream output = await target.OpenWriteAsync())
-            await using (FileStream input = File.OpenRead(temp))
+            await using (FileStream input = File.OpenRead(path))
             {
                 await input.CopyToAsync(output);
             }
 
-            Status("Guardado: " + target.Name);
-            return true;
+            byte[] expected, written;
+            await using (FileStream input = File.OpenRead(path))
+                expected = await SHA256.HashDataAsync(input);
+            await using (Stream saved = await target.OpenReadAsync())
+                written = await SHA256.HashDataAsync(saved);
+            if (!expected.AsSpan().SequenceEqual(written))
+                throw new IOException("o ficheiro guardado não ficou igual. Guarda com outro nome ou noutra pasta.");
         }
 
         private Task Import(Action<string> apply)
@@ -839,7 +934,6 @@ namespace UABEAndroid
             if (busy)
                 return;
             SetBusy(true);
-            confirmingClose = false;
             Status("");
             try
             {

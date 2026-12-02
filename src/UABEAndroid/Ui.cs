@@ -1,7 +1,10 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 
 namespace UABEAndroid
 {
@@ -100,6 +103,31 @@ namespace UABEAndroid
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
                 }
             };
+        }
+
+        // botões lado a lado, com a mesma largura
+        public static Grid Row(params Control[] children)
+        {
+            Grid grid = new Grid { ColumnSpacing = 8 };
+            for (int i = 0; i < children.Length; i++)
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+                Grid.SetColumn(children[i], i);
+                grid.Children.Add(children[i]);
+            }
+            return grid;
+        }
+
+        public static WriteableBitmap ToBitmap(PixelImage image)
+        {
+            WriteableBitmap bitmap = new WriteableBitmap(new PixelSize(image.Width, image.Height), new Vector(96, 96),
+                                                         PixelFormat.Rgba8888, AlphaFormat.Unpremul);
+            using (ILockedFramebuffer buffer = bitmap.Lock())
+            {
+                for (int y = 0; y < image.Height; y++)
+                    Marshal.Copy(image.Rgba, y * image.Width * 4, buffer.Address + y * buffer.RowBytes, image.Width * 4);
+            }
+            return bitmap;
         }
 
         public static string FormatSize(long bytes)

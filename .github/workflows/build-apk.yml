@@ -8,7 +8,32 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  testes:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # bundles Unity reais do projeto UnityPy (MIT), só para testar
+      - name: Descarregar os ficheiros de exemplo
+        run: |
+          git init -q exemplos
+          cd exemplos
+          git remote add origin https://github.com/K0lb3/UnityPy.git
+          git fetch -q --depth 1 origin 21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f
+          GIT_LFS_SKIP_SMUDGE=1 git checkout -q FETCH_HEAD
+          git lfs pull --include="tests/samples/*"
+
+      - name: Testar (abrir, alterar, guardar e voltar a abrir)
+        run: >
+          dotnet run -c Release --project tests/UABE.Tests --
+          src/UABEAndroid/Assets/classdata.tpk exemplos/tests/samples
+
+  apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,13 +56,20 @@ jobs:
           dotnet build src/UABEAndroid/UABEAndroid.csproj -t:InstallAndroidDependencies
           -p:AndroidSdkDirectory="$ANDROID_HOME" -p:AcceptAndroidSDKLicenses=True
 
-      - name: Compilar o APK
-        run: >
-          dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release
-          -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida
+      # um APK por tipo de processador, para o download ser mais pequeno
+      - name: Compilar os APK
+        run: |
+          for arq in arm64 arm; do
+            dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release \
+              -p:RuntimeIdentifiers=android-$arq -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida-$arq
+          done
+          mkdir saida
+          cp saida-arm64/*-Signed.apk saida/UABE-Android-arm64.apk
+          cp saida-arm/*-Signed.apk saida/UABE-Android-arm32.apk
+          ls -l saida
 
       - uses: actions/upload-artifact@v4
         with:
           name: uabe-android-apk
-          path: saida/*-Signed.apk
+          path: saida/*.apk
           if-no-files-found: error
