@@ -66,7 +66,21 @@ jobs:
           mkdir saida
           cp saida-arm64/*-Signed.apk saida/UABE-Android-arm64.apk
           cp saida-arm/*-Signed.apk saida/UABE-Android-arm32.apk
+          # versão universal (todos os processadores), para telemóveis em que as outras não instalam
+          dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida-uni
+          cp saida-uni/*-Signed.apk saida/UABE-Android-universal.apk
           ls -l saida
+
+      - name: Verificar os APK (assinatura e conteúdo)
+        run: |
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in saida/*.apk; do
+            echo "=== $f"
+            unzip -l "$f" | grep -E "lib/[a-z0-9-]+/|AndroidManifest|classes.dex" | awk '{print $4}' | sed -E 's#(lib/[^/]+)/.*#\1#' | sort | uniq -c
+            "$AS/apksigner" verify --verbose --print-certs "$f" | head -8
+            "$AS/aapt2" dump badging "$f" | grep -E "^package|sdkVersion|native-code"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -94,4 +108,4 @@ jobs:
           gh release delete v0.3.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
           gh release create v0.3.0 apk/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "UABE Android 0.3.0" \
-            --notes "APK direto. Telemóveis recentes (a maioria): UABE-Android-arm64.apk. Muito antigos (32 bits): UABE-Android-arm32.apk."
+            --notes "APK direto. Se um não instalar, tenta o outro: arm64 (telemóveis de 64 bits), arm32 (32 bits), universal (serve para todos, mas é maior)."
