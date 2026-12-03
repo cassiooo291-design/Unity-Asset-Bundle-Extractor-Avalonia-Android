@@ -1,0 +1,111 @@
+name: Gerar APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # bundles Unity reais do projeto UnityPy (MIT), só para testar
+      - name: Descarregar os ficheiros de exemplo
+        run: |
+          git init -q exemplos
+          cd exemplos
+          git remote add origin https://github.com/K0lb3/UnityPy.git
+          git fetch -q --depth 1 origin 21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f
+          GIT_LFS_SKIP_SMUDGE=1 git checkout -q FETCH_HEAD
+          git lfs pull --include="tests/samples/*"
+
+      - name: Testar (abrir, alterar, guardar e voltar a abrir)
+        run: >
+          dotnet run -c Release --project tests/UABE.Tests --
+          src/UABEAndroid/Assets/classdata.tpk exemplos/tests/samples
+
+  apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Instalar o suporte Android do .NET
+        run: dotnet workload install android
+
+      - name: Instalar componentes do Android SDK
+        run: >
+          dotnet build src/UABEAndroid/UABEAndroid.csproj -t:InstallAndroidDependencies
+          -p:AndroidSdkDirectory="$ANDROID_HOME" -p:AcceptAndroidSDKLicenses=True
+
+      # um APK por tipo de processador, para o download ser mais pequeno
+      - name: Compilar os APK
+        run: |
+          for arq in arm64 arm; do
+            dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release \
+              -p:RuntimeIdentifiers=android-$arq -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida-$arq
+          done
+          mkdir saida
+          cp saida-arm64/*-Signed.apk saida/UABE-Android-arm64.apk
+          cp saida-arm/*-Signed.apk saida/UABE-Android-arm32.apk
+          # versão universal (todos os processadores), para telemóveis em que as outras não instalam
+          dotnet publish src/UABEAndroid/UABEAndroid.csproj -c Release \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" -o saida-uni
+          cp saida-uni/*-Signed.apk saida/UABE-Android-universal.apk
+          ls -l saida
+
+      - name: Verificar os APK (assinatura e conteúdo)
+        run: |
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in saida/*.apk; do
+            echo "=== $f"
+            unzip -l "$f" | grep -E "lib/[a-z0-9-]+/|AndroidManifest|classes.dex" | awk '{print $4}' | sed -E 's#(lib/[^/]+)/.*#\1#' | sort | uniq -c
+            "$AS/apksigner" verify --verbose --print-certs "$f" | head -8
+            "$AS/aapt2" dump badging "$f" | grep -E "^package|sdkVersion|native-code"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uabe-android-apk
+          path: saida/*.apk
+          if-no-files-found: error
+
+  # só corre depois de os testes e a compilação passarem; dá links diretos, sem ZIP
+  publicar:
+    needs: [testes, apk]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: uabe-android-apk
+          path: apk
+
+      - name: Publicar a versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete v0.3.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create v0.3.0 apk/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "UABE Android 0.3.0" \
+            --notes "APK direto. Se um não instalar, tenta o outro: arm64 (telemóveis de 64 bits), arm32 (32 bits), universal (serve para todos, mas é maior)."
