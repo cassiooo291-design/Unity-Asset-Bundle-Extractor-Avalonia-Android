@@ -212,7 +212,8 @@ namespace UABEAndroid
                          ("Mesh", "Modelos 3D: ver e exportar em GLB ou OBJ"),
                          ("TextAsset", "Texto e fontes: exportar e substituir"),
                          ("AudioClip", "Áudio e vídeo: exportar"),
-                         ("Assets", "Duplicar, adicionar e pesquisar no conteúdo")
+                         ("Assets", "Duplicar, adicionar e pesquisar no conteúdo"),
+                         ("Tabelas", "Editor de tabelas: editar, copiar e acrescentar linhas")
                      })
             {
                 StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -223,7 +224,9 @@ namespace UABEAndroid
                 kinds.Children.Add(row);
             }
 
-            return Ui.Page(Ui.Card(intro), ActionButton("Abrir ficheiro", OpenFiles, true), Ui.Card(kinds),
+            return Ui.Page(Ui.Card(intro), ActionButton("Abrir ficheiro", OpenFiles, true),
+                           ActionButton("Carregar DLL do jogo (classes e campos)", LoadAssembly),
+                           Ui.Card(kinds),
                            Ui.Text("Baseado no UABEA de nesrak1 (licença MIT).", 12, false, Ui.Muted));
         }
 
@@ -253,7 +256,7 @@ namespace UABEAndroid
             }
 
             Control footer = new Border { Background = Ui.Surface, Padding = new Thickness(12), Child = panel };
-            return new GroupedTable<BundleEntry>(
+            Control files = new GroupedTable<BundleEntry>(
                 entries,
                 entry => new TableRow(EntryGroup(entry), entry.Name + (entry.Replacement != null ? " •" : ""),
                                       entry.IsSerialized ? "Ficheiro de assets" : entry.IsResource ? "Recurso" : "Outro",
@@ -285,6 +288,7 @@ namespace UABEAndroid
                 }),
                 () => current.Revision,
                 footer);
+            return new TabbedPage(("Ficheiros", () => files), ("Tabelas", BuildTablesTab));
         }
 
         private static string EntryGroup(BundleEntry entry)
@@ -491,12 +495,16 @@ namespace UABEAndroid
             else if (item.TypeName == "Mesh")
             {
                 controls.Add(ActionButton("Ver modelo 3D", () => ShowMesh(item), true));
+                controls.Add(ActionButton("Importar modelo (.obj ou .glb)", () => ImportMesh(item)));
                 controls.Add(ActionButton("Exportar modelo (.glb)", () => ExportConverted(item)));
                 controls.Add(ActionButton("Exportar modelo (.obj)", () =>
                     Export(baseName + ".obj", path => current.ReadMesh(item).SaveObj(path))));
             }
 
             controls.Add(PageButton("Duplicar", "Duplicar", () => BuildDuplicate(item)));
+            controls.Add(PageButton("Onde é usado?", "Onde é usado", () => BuildReferences(item)));
+            if (item.TypeName == "TextAsset")
+                controls.Add(ActionButton("Abrir como tabela", () => OpenTable(item)));
 
             controls.Add(Ui.Text("AVANÇADO", 11, true, Ui.Muted));
             if (current.SupportsDump(item))

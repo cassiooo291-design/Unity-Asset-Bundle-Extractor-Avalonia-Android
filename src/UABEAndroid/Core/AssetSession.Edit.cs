@@ -118,7 +118,7 @@ namespace UABEAndroid
             Apply(item, fields.WriteToByteArray());
         }
 
-        private static long NextPathId(OpenAssetsFile file)
+        internal static long NextPathId(OpenAssetsFile file)
         {
             HashSet<long> used = new HashSet<long>(file.Instance.file.AssetInfos.Select(i => i.PathId));
             used.UnionWith(file.Added.Keys);
@@ -228,7 +228,8 @@ namespace UABEAndroid
         }
 
         // Regista a cópia na lista interna do AssetBundle (m_Container), para o jogo a poder carregar pelo nome.
-        private bool Register(OpenAssetsFile file, long sourceId, long newId, string? oldName, string newName)
+        private bool Register(OpenAssetsFile file, long sourceId, long newId, string? oldName, string newName,
+                              Dictionary<long, long>? map = null)
         {
             AssetItem? list = ListAssets(file, null).FirstOrDefault(i => i.Container.ClassId == (int)AssetClassID.AssetBundle);
             if (list == null || !SupportsDump(list))
@@ -261,8 +262,14 @@ namespace UABEAndroid
                 for (int i = start; i < start + size; i++)
                 {
                     AssetTypeValueField pointer = otherPreload.Children[i];
-                    if (pointer["m_FileID"].AsInt == 0 && pointer["m_PathID"].AsLong == sourceId)
-                        pointer["m_PathID"].AsLong = newId;
+                    if (pointer["m_FileID"].AsInt == 0)
+                    {
+                        long target = pointer["m_PathID"].AsLong;
+                        if (target == sourceId)
+                            pointer["m_PathID"].AsLong = newId;
+                        else if (map != null && map.TryGetValue(target, out long mapped))
+                            pointer["m_PathID"].AsLong = mapped;
+                    }
                     preload.Children.Add(pointer);
                 }
             }

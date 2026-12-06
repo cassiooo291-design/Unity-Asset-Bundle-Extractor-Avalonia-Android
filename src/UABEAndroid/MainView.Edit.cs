@@ -247,10 +247,20 @@ namespace UABEAndroid
             info.Children.Add(Ui.Text(
                 "A cópia recebe um ID novo e, quando possível, é registada na lista do bundle. " +
                 "O jogo só a usa se algo apontar para ela (por exemplo o banco de dados do jogo).", 13, false, Ui.Muted));
+            CheckBox components = new CheckBox
+            {
+                Content = Ui.Text("Copiar também os componentes (Transform, renderizador, scripts)", 14),
+                IsChecked = true, IsVisible = item.TypeName == "GameObject", MinHeight = 44
+            };
+            CheckBox mesh = new CheckBox
+            {
+                Content = Ui.Text("Copiar também a malha (para trocar o modelo sem mexer no original)", 14),
+                IsChecked = true, IsVisible = item.TypeName == "GameObject", MinHeight = 44
+            };
             if (item.TypeName == "GameObject")
-                info.Children.Add(Ui.Text("A cópia de um GameObject continua a usar os componentes do original.", 13, false, Ui.Muted));
+                info.Children.Add(Ui.Text("Materiais e texturas continuam partilhados com o original.", 13, false, Ui.Muted));
 
-            return Ui.Page(Ui.Card(info), Ui.Text("NOME DA CÓPIA", 11, true, Ui.Muted), input,
+            return Ui.Page(Ui.Card(info), Ui.Text("NOME DA CÓPIA", 11, true, Ui.Muted), input, components, mesh,
                 ActionButton("Duplicar", async () =>
                 {
                     string name = input.Text?.Trim() ?? "";
@@ -260,6 +270,16 @@ namespace UABEAndroid
                                                string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidOperationException($"Já existe um {item.TypeName} chamado {name}.");
 
+                    if (item.TypeName == "GameObject" && components.IsChecked == true)
+                    {
+                        bool copyMesh = mesh.IsChecked == true;
+                        DeepCopyResult result = await Task.Run(() => current.DuplicateWithComponents(item, name, copyMesh));
+                        ShowNewItem(list, result.Root, result.Registered,
+                            $"{result.Components} componentes copiados" + (result.MeshCopied ? " e a malha. " : ". ") +
+                            (result.Warning != null ? result.Warning + " " : ""));
+                        return;
+                    }
+
                     bool registered = false;
                     AssetItem copy = await Task.Run(() => current.Duplicate(item, name, out registered));
                     ShowNewItem(list, copy, registered);
@@ -267,14 +287,14 @@ namespace UABEAndroid
         }
 
         // Acrescenta o item à lista, fecha o ecrã atual e mostra o item novo.
-        private void ShowNewItem(List<AssetItem> list, AssetItem item, bool registered)
+        private void ShowNewItem(List<AssetItem> list, AssetItem item, bool registered, string extra = "")
         {
             list.Add(item);
             foreach (AssetItem existing in list)
                 session!.Sync(existing);
             history.Pop();
             Navigate(item.Name, () => BuildAsset(item));
-            Status($"Criado: {item.Name} (ID {item.Container.PathId}). " +
+            Status($"Criado: {item.Name} (ID {item.Container.PathId}). " + extra +
                    (registered ? "Registado na lista do bundle. " : "Não há lista do bundle onde o registar. ") +
                    "Falta guardar o ficheiro.");
         }

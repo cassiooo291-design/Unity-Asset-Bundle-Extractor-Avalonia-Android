@@ -33,6 +33,9 @@ namespace UABEAndroid.Tests
             foreach (TextureFormat format in Enum.GetValues<TextureFormat>().Distinct().Where(TextureEncoder.CanEncode))
                 Test($"converter textura para {format}", () => Encoding_(format));
             Test("modelo 3D: OBJ, GLB e desenho", SimpleMesh);
+            Test("tabelas: formatos e edição", TablesSynthetic);
+            Test("importar OBJ e GLB", ImportFormats);
+            Test("leitor de DLL", ReadAssembly);
 
             List<string> files = Directory.GetFiles(samples).OrderBy(f => f).ToList();
             Check(files.Count > 0, "não há ficheiros de exemplo");
@@ -54,6 +57,9 @@ namespace UABEAndroid.Tests
                 Test($"{name}: modelos 3D", () => Meshes(file));
                 Test($"{name}: duplicar", () => Duplicating(file));
                 Test($"{name}: adicionar", () => Adding(file));
+                Test($"{name}: tabelas", () => RealTables(file));
+                Test($"{name}: importar modelo", () => ImportMesh(file));
+                Test($"{name}: duplicar com componentes e referências", () => DeepCopy(file));
                 Test($"{name}: texto", () => TextAssets(file));
                 Test($"{name}: ficheiros do bundle", () => BundleFiles(file));
                 Test($"{name}: ficheiros soltos", () => LooseFiles(file));
@@ -549,6 +555,203 @@ namespace UABEAndroid.Tests
             using Opened again = Open(output);
             Check(again.Items.Count == loose.Items.Count(i => i.File == source.File) + 1, "número de assets errado");
             Check(again.Items.Any(i => i.Container.PathId == copy.Container.PathId && i.Name == copy.Name), "cópia em falta");
+        }
+
+        // ---------- ferramentas da versão 0.5 ----------
+
+        private static byte[] Short(string text) => new[] { (byte)Encoding.UTF8.GetByteCount(text) }.Concat(Encoding.UTF8.GetBytes(text)).ToArray();
+
+        private static void TablesSynthetic()
+        {
+            // StarPlayerAppearance
+            List<byte> star = new List<byte>(BitConverter.GetBytes(2));
+            foreach (var (id, names) in new[] { (111325, new[] { "Head_Enzo_lod1", "hair_Enzo", "hair_Enzo", "face_Enzo", "Enzo Fernández" }),
+                                                (100342, new[] { "head_Foden_lod1", "hair_Foden", "hair_Foden", "face_Foden", "Foden" }) })
+            {
+                star.AddRange(BitConverter.GetBytes(id));
+                foreach (string n in names)
+                    star.AddRange(Short(n));
+            }
+            TableModel? t = TableModel.TryLoad(star.ToArray());
+            Check(t != null && t.Kind == TableKind.Appearance && t.Rows.Count == 2, "StarPlayerAppearance não reconhecida");
+            Check(t!.Rows[0][5] == "Enzo Fernández", "UTF-8 errado");
+            Check(t.Save().SequenceEqual(star), "StarPlayerAppearance mudou ao guardar sem editar");
+            t.Rows.Add(t.CopyRow(0));
+            t.Rows[2][0] = "999";
+            t.Rows[2][1] = "Head_Novo_lod1";
+            TableModel? again = TableModel.TryLoad(t.Save());
+            Check(again != null && again.Rows.Count == 3 && again.Rows[2][0] == "999" && again.Rows[2][1] == "Head_Novo_lod1", "linha nova perdida");
+            t.Rows[2][0] = "abc";
+            Check(t.Validate() != null, "ID inválido aceite");
+
+            // GlobalTables (com resto no fim)
+            List<byte> lists = new List<byte>();
+            foreach (string[] names in new[] { new[] { "None", "Beard0", "Beard1", "Beard2" }, new[] { "None", "face_a", "face_b", "face_c", "face_d" } })
+            {
+                lists.AddRange(BitConverter.GetBytes(names.Length));
+                foreach (string n in names)
+                    lists.AddRange(Short(n));
+            }
+            lists.AddRange(Short("sobra"));
+            TableModel? g = TableModel.TryLoad(lists.ToArray());
+            Check(g != null && g.Kind == TableKind.NameLists && g.Rows.Count == 9, "GlobalTables não reconhecida");
+            Check(g!.Save().SequenceEqual(lists), "GlobalTables mudou ao guardar sem editar");
+            g.Rows.Add(new[] { "2", "face_nova" });
+            TableModel? g2 = TableModel.TryLoad(g.Save());
+            Check(g2 != null && g2.Rows.Count == 10 && g2.Rows.Any(r => r[0] == "2" && r[1] == "face_nova"), "nome novo perdido");
+
+            // CSV com aspas, BOM e CRLF
+            byte[] csv = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("id,nome,nota\r\n1,\"Silva, João\",\"diz \"\"olá\"\"\"\r\n2,Ana,x\r\n")).ToArray();
+            TableModel? c = TableModel.TryLoad(csv);
+            Check(c != null && c.Kind == TableKind.Delimited && c.Rows.Count == 2 && c.Columns.Count == 3, "CSV não reconhecido");
+            Check(c!.Rows[0][1] == "Silva, João" && c.Rows[0][2] == "diz \"olá\"", "aspas mal lidas");
+            Check(c.Save().SequenceEqual(csv), "CSV mudou ao guardar sem editar");
+            c.Rows.Add(c.NewRow());
+            Check(TableModel.TryLoad(c.Save())!.Rows.Count == 3, "linha nova do CSV perdida");
+
+            // texto simples e binário
+            TableModel? lines = TableModel.TryLoad(Encoding.UTF8.GetBytes("um\ndois\ntres"));
+            Check(lines != null && lines.Kind == TableKind.Lines && lines.Rows.Count == 3, "texto simples");
+            Check(TableModel.TryLoad(new byte[] { 1, 2, 3, 0, 255, 254, 0, 0, 9 }) == null, "binário aceite como tabela");
+        }
+
+        private static void ImportFormats()
+        {
+            string obj = "o teste\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n" +
+                         "usemtl a\nf 1/1 2/2 3/3\nusemtl b\nf 1/1 3/3 4/4\n";
+            MeshModel m = MeshLoader.LoadObj(obj, "teste");
+            Check(m.VertexCount == 4 && m.SubMeshes.Count == 2 && m.TriangleCount == 2 && m.Uvs != null, "OBJ lido mal");
+            string neg = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n";
+            Check(MeshLoader.LoadObj(neg, "n").TriangleCount == 1, "índices negativos");
+            string quad = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+            Check(MeshLoader.LoadObj(quad, "q").TriangleCount == 2, "quad não triangulado");
+
+            // GLB: gravar e voltar a ler
+            m.Normals = MeshLoader.ComputeNormals(m);
+            string glb = Path.Combine(work, "ida.glb");
+            m.SaveGlb(glb);
+            MeshModel back = MeshLoader.Load(glb);
+            Check(back.VertexCount == m.VertexCount && back.SubMeshes.Count == 2 && back.TriangleCount == 2, "GLB ida e volta");
+            Check(back.Uvs != null && back.Uvs.Zip(m.Uvs!, (a, b) => MathF.Abs(a - b)).All(d => d < 1e-5f), "UV do GLB mudaram");
+            string objPath = Path.Combine(work, "ida.obj");
+            m.SaveObj(objPath);
+            Check(MeshLoader.Load(objPath).TriangleCount == 2, "OBJ ida e volta");
+        }
+
+        private static void ReadAssembly()
+        {
+            string dll = typeof(AssetSession).Assembly.Location;
+            GameAssembly assembly = GameAssembly.Load(dll);
+            GameClass? c = assembly.Classes.FirstOrDefault(x => x.Name == "TableModel");
+            Check(c != null, "classe TableModel não encontrada");
+            Check(c!.Fields.Any(f => f.Name == "delimiter" && f.Type == "char"), "campo delimiter");
+            Check(c.Methods.Contains("TryLoad"), "método TryLoad");
+            Check(assembly.Search("tablemodel").Count > 0, "pesquisa");
+        }
+
+        private static void RealTables(string path)
+        {
+            using Opened o = Open(path);
+            int recognised = 0;
+            foreach (AssetItem item in o.Items.Where(i => i.TypeName == "TextAsset").Take(80))
+            {
+                TableModel? table = o.Session.LoadTable(item);
+                if (table == null)
+                    continue;
+                recognised++;
+                byte[] original = o.Session.GetText(item);
+                if (table.Kind != TableKind.Delimited && table.Kind != TableKind.Lines)
+                    Check(table.Save().SequenceEqual(original), $"{item.Name}: a tabela mudou ao guardar sem editar");
+                o.Session.SaveTable(item, table);
+                TableModel? again = o.Session.LoadTable(item);
+                Check(again != null && again.Rows.Count == table.Rows.Count, $"{item.Name}: linhas diferentes depois de guardar");
+            }
+            Console.WriteLine($"        tabelas reconhecidas: {recognised}");
+            Check(o.Session.ListTextAssets().Count >= o.Items.Count(i => i.TypeName == "TextAsset"), "lista de TextAsset incompleta");
+        }
+
+        private static MeshModel Quad()
+        {
+            MeshModel model = new MeshModel
+            {
+                Positions = new float[] { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0.5f },
+                Uvs = new float[] { 0, 0, 1, 0, 1, 1, 0, 1 }
+            };
+            model.SubMeshes.Add(new[] { 0, 1, 2 });
+            model.SubMeshes.Add(new[] { 0, 2, 3 });
+            return model;
+        }
+
+        private static void ImportMesh(string path)
+        {
+            using Opened o = Open(path);
+            foreach (AssetItem item in o.Items.Where(i => i.TypeName == "Mesh").Take(40))
+            {
+                MeshModel before;
+                try
+                {
+                    before = o.Session.ReadMesh(item);
+                    o.Session.ReplaceMesh(item, Quad());
+                }
+                catch (NotSupportedException ex)
+                {
+                    Console.WriteLine($"        {item.Name}: {ex.Message}");
+                    continue;
+                }
+
+                MeshModel after = o.Session.ReadMesh(item);
+                Check(after.VertexCount == 4 && after.TriangleCount == 2 && after.SubMeshes.Count == 2, "o modelo importado mudou");
+                Check(Math.Abs(after.Positions[10] - 1) < 1e-5f && Math.Abs(after.Positions[11] - 0.5f) < 1e-5f, "posições mudaram");
+                Check(after.Uvs != null && Math.Abs(after.Uvs[2] - 1) < 1e-5f, "UV mudaram");
+                Console.WriteLine($"        {item.Name}: {before.VertexCount} -> 4 vértices");
+
+                using Opened again = Open(SaveCopy(o.Session, true));
+                MeshModel saved = again.Session.ReadMesh(Find(again, item));
+                Check(saved.VertexCount == 4 && saved.TriangleCount == 2, "o modelo importado não ficou gravado");
+                return;
+            }
+        }
+
+        private static void DeepCopy(string path)
+        {
+            using Opened o = Open(path);
+            foreach (AssetItem go in o.Items.Where(i => i.TypeName == "GameObject").Take(200))
+            {
+                byte[] raw = o.Session.GetRawData(go);
+                int count = BitConverter.ToInt32(raw, 0);
+                if (count < 2 || count > 20)
+                    continue;
+
+                HashSet<long> ids = o.Items.Select(i => i.Container.PathId).ToHashSet();
+                long[] components = Enumerable.Range(0, count).Select(i => BitConverter.ToInt64(raw, 4 + i * 12 + 4)).ToArray();
+                if (components.Any(c => !ids.Contains(c)))
+                    continue;
+
+                // onde é usado: o GameObject aponta para o primeiro componente
+                AssetItem first = o.Items.Single(i => i.Container.PathId == components[0]);
+                Check(o.Session.FindReferences(first, out _).Any(i => i.Container.PathId == go.Container.PathId),
+                      "o GameObject não aparece em 'onde é usado' do seu componente");
+
+                DeepCopyResult result = o.Session.DuplicateWithComponents(go, go.Name + "_copia", true);
+                Check(result.Components == count, "número de componentes copiados");
+                byte[] copy = o.Session.GetRawData(result.Root);
+                Check(BitConverter.ToInt32(copy, 0) == count, "componentes do GameObject novo");
+                Console.WriteLine($"        {go.Name} -> {result.Root.Name}: {result.Components} componentes, malha copiada {result.MeshCopied}, registado {result.Registered}");
+
+                using Opened again = Open(SaveCopy(o.Session, true));
+                AssetItem savedRoot = Find(again, result.Root);
+                Check(savedRoot.Name == go.Name + "_copia", "nome da cópia");
+                byte[] saved = again.Session.GetRawData(savedRoot);
+                for (int i = 0; i < count; i++)
+                {
+                    long id = BitConverter.ToInt64(saved, 4 + i * 12 + 4);
+                    Check(id != components[i], "o componente não foi copiado");
+                    AssetItem part = again.Items.Single(x => x.Container.PathId == id);
+                    byte[] data = again.Session.GetRawData(part);
+                    Check(BitConverter.ToInt64(data, 4) == savedRoot.Container.PathId, "o componente aponta para o GameObject errado");
+                }
+                return;
+            }
         }
     }
 }
