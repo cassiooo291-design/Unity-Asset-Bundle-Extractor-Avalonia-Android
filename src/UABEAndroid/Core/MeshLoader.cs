@@ -264,6 +264,7 @@ namespace UABEAndroid
             List<float> positions = new List<float>(), normals = new List<float>(), uvs = new List<float>();
             MeshModel model = new MeshModel { Name = name };
             bool allNormals = true, allUvs = true;
+            Dictionary<string, (int Base, int Count)> loaded = new();
 
             foreach (JToken mesh in (JArray?)root["meshes"] ?? new JArray())
             {
@@ -276,31 +277,41 @@ namespace UABEAndroid
                     if (attributes?["POSITION"] == null)
                         continue;
 
-                    int baseVertex = positions.Count / 3;
-                    float[] p = ReadAccessor((int)attributes["POSITION"]!, out _);
-                    int vertexCount = p.Length / 3;
-                    positions.AddRange(p);
+                    // várias partes podem partilhar os mesmos vértices (como no GLB gravado pela app)
+                    string key = $"{(int)attributes["POSITION"]!}/{(int?)attributes["NORMAL"]}/{(int?)attributes["TEXCOORD_0"]}";
+                    int vertexCount;
+                    if (!loaded.TryGetValue(key, out (int Base, int Count) known))
+                    {
+                        int baseVertex0 = positions.Count / 3;
+                        float[] p = ReadAccessor((int)attributes["POSITION"]!, out _);
+                        vertexCount = p.Length / 3;
+                        positions.AddRange(p);
 
-                    if (attributes["NORMAL"] != null)
-                        normals.AddRange(ReadAccessor((int)attributes["NORMAL"]!, out _));
-                    else
-                    {
-                        allNormals = false;
-                        normals.AddRange(new float[vertexCount * 3]);
-                    }
+                        if (attributes["NORMAL"] != null)
+                            normals.AddRange(ReadAccessor((int)attributes["NORMAL"]!, out _));
+                        else
+                        {
+                            allNormals = false;
+                            normals.AddRange(new float[vertexCount * 3]);
+                        }
 
-                    if (attributes["TEXCOORD_0"] != null)
-                    {
-                        float[] uv = ReadAccessor((int)attributes["TEXCOORD_0"]!, out _);
-                        for (int i = 1; i < uv.Length; i += 2)
-                            uv[i] = 1 - uv[i];
-                        uvs.AddRange(uv);
+                        if (attributes["TEXCOORD_0"] != null)
+                        {
+                            float[] uv = ReadAccessor((int)attributes["TEXCOORD_0"]!, out _);
+                            for (int i = 1; i < uv.Length; i += 2)
+                                uv[i] = 1 - uv[i];
+                            uvs.AddRange(uv);
+                        }
+                        else
+                        {
+                            allUvs = false;
+                            uvs.AddRange(new float[vertexCount * 2]);
+                        }
+                        known = (baseVertex0, vertexCount);
+                        loaded[key] = known;
                     }
-                    else
-                    {
-                        allUvs = false;
-                        uvs.AddRange(new float[vertexCount * 2]);
-                    }
+                    int baseVertex = known.Base;
+                    vertexCount = known.Count;
 
                     int[] indices;
                     if (primitive["indices"] != null)
