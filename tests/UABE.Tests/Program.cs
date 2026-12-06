@@ -564,8 +564,9 @@ namespace UABEAndroid.Tests
         private static void TablesSynthetic()
         {
             // StarPlayerAppearance
-            List<byte> star = new List<byte>(BitConverter.GetBytes(2));
+            List<byte> star = new List<byte>(BitConverter.GetBytes(3));
             foreach (var (id, names) in new[] { (111325, new[] { "Head_Enzo_lod1", "hair_Enzo", "hair_Enzo", "face_Enzo", "Enzo Fernández" }),
+                                                (118785, new[] { "", "", "", "", "Bettinelli" }),
                                                 (100342, new[] { "head_Foden_lod1", "hair_Foden", "hair_Foden", "face_Foden", "Foden" }) })
             {
                 star.AddRange(BitConverter.GetBytes(id));
@@ -573,15 +574,15 @@ namespace UABEAndroid.Tests
                     star.AddRange(Short(n));
             }
             TableModel? t = TableModel.TryLoad(star.ToArray());
-            Check(t != null && t.Kind == TableKind.Appearance && t.Rows.Count == 2, "StarPlayerAppearance não reconhecida");
+            Check(t != null && t.Kind == TableKind.Appearance && t.Rows.Count == 3, "StarPlayerAppearance não reconhecida");
             Check(t!.Rows[0][5] == "Enzo Fernández", "UTF-8 errado");
             Check(t.Save().SequenceEqual(star), "StarPlayerAppearance mudou ao guardar sem editar");
             t.Rows.Add(t.CopyRow(0));
-            t.Rows[2][0] = "999";
-            t.Rows[2][1] = "Head_Novo_lod1";
+            t.Rows[3][0] = "999";
+            t.Rows[3][1] = "Head_Novo_lod1";
             TableModel? again = TableModel.TryLoad(t.Save());
-            Check(again != null && again.Rows.Count == 3 && again.Rows[2][0] == "999" && again.Rows[2][1] == "Head_Novo_lod1", "linha nova perdida");
-            t.Rows[2][0] = "abc";
+            Check(again != null && again.Rows.Count == 4 && again.Rows[3][0] == "999" && again.Rows[3][1] == "Head_Novo_lod1", "linha nova perdida");
+            t.Rows[3][0] = "abc";
             Check(t.Validate() != null, "ID inválido aceite");
 
             // GlobalTables (com resto no fim)

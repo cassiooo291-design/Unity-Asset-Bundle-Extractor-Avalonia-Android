@@ -27,6 +27,7 @@ namespace UABEAndroid
 
         public bool IsEdited { get; private set; }
         public event Action? Edited;
+        public event Action<string[]>? EditRequested;
 
         public TableEditorView(TableModel table)
         {
@@ -125,43 +126,44 @@ namespace UABEAndroid
 
         private Control BuildRow(string[] row)
         {
-            StackPanel panel = new StackPanel { Orientation = Orientation.Horizontal, Height = 48 };
-            Button number = new Button
+            StackPanel panel = new StackPanel { Orientation = Orientation.Horizontal };
+            panel.Children.Add(new TextBlock
             {
-                Content = (IndexOf(row) + 1).ToString(), Width = NumberWidth, MinHeight = 40, FontSize = 12,
-                Padding = new Thickness(2), HorizontalContentAlignment = HorizontalAlignment.Center,
-                Foreground = Ui.Foreground, Background = ReferenceEquals(row, selected) ? Ui.Accent : Ui.Raised
-            };
-            if (ReferenceEquals(row, selected))
-                selectedButton = number;
-            number.Click += (_, _) => Select(row, number);
-            panel.Children.Add(number);
-
+                Text = (IndexOf(row) + 1).ToString(), Width = NumberWidth, FontSize = 12, Foreground = Ui.Muted,
+                TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            });
             for (int c = 0; c < widths.Length; c++)
             {
-                int column = c;
-                TextBox box = new TextBox
+                panel.Children.Add(new TextBlock
                 {
-                    Text = row[c], Width = widths[c], MinHeight = 40, FontSize = 13, Margin = new Thickness(2, 0, 0, 0)
-                };
-                box.TextChanged += (_, _) =>
-                {
-                    string value = box.Text ?? "";
-                    if (row[column] != value)
-                    {
-                        row[column] = value;
-                        IsEdited = true;
-                        Edited?.Invoke();
-                    }
-                };
-                box.GotFocus += (_, _) =>
-                {
-                    if (!ReferenceEquals(selected, row))
-                        Select(row, number);
-                };
-                panel.Children.Add(box);
+                    Text = row[c].Length > 0 ? row[c] : "·", Width = widths[c], FontSize = 14, Foreground = Ui.Foreground,
+                    TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0)
+                });
             }
-            return panel;
+
+            Button button = new Button
+            {
+                Content = panel, Height = 48, Padding = new Thickness(0), Margin = new Thickness(0, 1),
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = ReferenceEquals(row, selected) ? Ui.Accent : Ui.Raised
+            };
+            if (ReferenceEquals(row, selected))
+                selectedButton = button;
+            // tocar numa linha escolhe-a e abre o ecrã para a editar
+            button.Click += (_, _) =>
+            {
+                Select(row, button);
+                EditRequested?.Invoke(row);
+            };
+            return button;
+        }
+
+        // Volta a desenhar as linhas, por exemplo depois de editar uma.
+        public void Reload()
+        {
+            IsEdited = true;
+            Rebuild(selected);
         }
 
         private void Select(string[]? row, Button? button)
@@ -192,25 +194,27 @@ namespace UABEAndroid
             int at = selected != null ? IndexOf(selected) + 1 : table.Rows.Count;
             table.Rows.Insert(at, row);
             Changed(row);
+            EditRequested?.Invoke(row);
         }
 
         public void CopySelected()
         {
             if (selected == null)
             {
-                info.Text = "Toca no número de uma linha (ou numa célula) para a escolher primeiro.";
+                info.Text = "Toca numa linha para a escolher primeiro.";
                 return;
             }
             string[] copy = (string[])selected.Clone();
             table.Rows.Insert(IndexOf(selected) + 1, copy);
             Changed(copy);
+            EditRequested?.Invoke(copy);
         }
 
         public void DeleteSelected()
         {
             if (selected == null)
             {
-                info.Text = "Toca no número de uma linha (ou numa célula) para a escolher primeiro.";
+                info.Text = "Toca numa linha para a escolher primeiro.";
                 return;
             }
             int index = IndexOf(selected);

@@ -81,7 +81,7 @@ namespace UABEAndroid
                     return null;
 
                 // um formato tão rígido tem de parecer mesmo nomes
-                if (rows.Any(r => r[1].Length == 0 || r[1].Any(ch => char.IsControl(ch))))
+                if (rows.Any(r => r.Any(v => v.Any(ch => char.IsControl(ch)))))
                     return null;
 
                 return new TableModel

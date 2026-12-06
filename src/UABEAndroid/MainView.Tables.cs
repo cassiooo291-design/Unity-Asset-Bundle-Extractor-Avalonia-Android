@@ -106,13 +106,24 @@ namespace UABEAndroid
                 Navigate(item.Name, () => BuildAsset(item));
                 return;
             }
-            Navigate(item.Name, () => BuildTableEditor(item, table));
+            // o ecrã guarda-se para não perder a posição ao voltar do ecrã de edição
+            Control? screen = null;
+            TableEditorView? editor = null;
+            Navigate(item.Name, () =>
+            {
+                if (screen == null)
+                    screen = BuildTableEditor(item, table, out editor);
+                editor!.Reload();
+                return screen;
+            });
         }
 
-        private Control BuildTableEditor(AssetItem item, TableModel table)
+        private Control BuildTableEditor(AssetItem item, TableModel table, out TableEditorView editorView)
         {
             AssetSession current = session!;
             TableEditorView editor = new TableEditorView(table);
+            editorView = editor;
+            editor.EditRequested += row => Navigate("Editar linha", () => BuildRowEditor(table, row));
             TextBlock note = Ui.Text(table.Description, 12, false, Ui.Muted);
             note.Margin = new Thickness(12, 8, 12, 0);
 
@@ -130,6 +141,31 @@ namespace UABEAndroid
             root.Children.Add(footer);
             root.Children.Add(editor);
             return root;
+        }
+
+        // Um campo por coluna; "Aplicar" escreve os valores na linha.
+        private Control BuildRowEditor(TableModel table, string[] row)
+        {
+            List<Control> controls = new List<Control>();
+            List<TextBox> boxes = new List<TextBox>();
+            for (int c = 0; c < table.Columns.Count; c++)
+            {
+                controls.Add(Ui.Text(table.Columns[c].ToUpperInvariant(), 11, true, Ui.Muted));
+                TextBox box = new TextBox { Text = row[c], MinHeight = 48 };
+                boxes.Add(box);
+                controls.Add(box);
+            }
+            Button apply = Ui.Button("Aplicar", true);
+            apply.Click += (_, _) =>
+            {
+                for (int c = 0; c < boxes.Count; c++)
+                    row[c] = boxes[c].Text ?? "";
+                history.Pop();
+                Refresh();
+                Status("Linha alterada. Falta carregar em \"Guardar na tabela\".");
+            };
+            controls.Add(apply);
+            return Ui.Page(controls.ToArray());
         }
 
         // ---------- onde é usado ----------
