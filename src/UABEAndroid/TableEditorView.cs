@@ -1,13 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
 
 namespace UABEAndroid
 {
@@ -18,10 +15,14 @@ namespace UABEAndroid
 
         private readonly TableModel table;
         private readonly double[] widths;
-        private readonly ListBox list;
+        private const int PageSize = 40;
+        private readonly StackPanel rowsPanel;
+        private readonly ScrollViewer scroller;
+        private readonly TextBlock pageLabel = Ui.Text("", 13, false, Ui.Muted);
+        private int page;
+        private List<string[]> view = new List<string[]>();
         private readonly TextBox search;
         private readonly TextBlock info = Ui.Text("", 12, false, Ui.Muted);
-        private ObservableCollection<string[]> shown = new ObservableCollection<string[]>();
         private string[]? selected;
         private Button? selectedButton;
 
@@ -51,22 +52,30 @@ namespace UABEAndroid
                 });
             }
 
-            list = new ListBox
-            {
-                Background = Brushes.Transparent, Width = total,
-                ItemTemplate = new FuncDataTemplate<string[]>((row, _) => BuildRow(row))
-            };
-
-            Grid grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Width = total };
-            Grid.SetRow(list, 1);
-            grid.Children.Add(header);
-            grid.Children.Add(list);
+            rowsPanel = new StackPanel { Width = total };
+            StackPanel content = new StackPanel { Width = total };
+            content.Children.Add(header);
+            content.Children.Add(rowsPanel);
             ScrollViewer scroller = new ScrollViewer
             {
                 HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-                Content = grid
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                Content = content
             };
+            this.scroller = scroller;
+
+            Button previous = Ui.Button("◀");
+            previous.Click += (_, _) => GoToPage(page - 1);
+            Button next = Ui.Button("▶");
+            next.Click += (_, _) => GoToPage(page + 1);
+            pageLabel.HorizontalAlignment = HorizontalAlignment.Center;
+            pageLabel.VerticalAlignment = VerticalAlignment.Center;
+            Grid pager = new Grid { ColumnDefinitions = new ColumnDefinitions("80,*,80"), Margin = new Thickness(12, 0) };
+            Grid.SetColumn(pageLabel, 1);
+            Grid.SetColumn(next, 2);
+            pager.Children.Add(previous);
+            pager.Children.Add(pageLabel);
+            pager.Children.Add(next);
 
             search = new TextBox { Watermark = "Procurar nesta tabela", MinHeight = 44 };
             search.TextChanged += (_, _) => Rebuild(selected);
@@ -81,6 +90,7 @@ namespace UABEAndroid
             StackPanel bottom = Ui.Column(6);
             bottom.Margin = new Thickness(12, 8);
             bottom.Children.Add(info);
+            bottom.Children.Add(pager);
             bottom.Children.Add(Ui.Row(copy, add, delete));
 
             DockPanel root = new DockPanel();
@@ -99,37 +109,48 @@ namespace UABEAndroid
 
         private void UpdateInfo()
         {
-            string text = $"{shown.Count} de {table.Rows.Count} linhas";
+            string text = $"{view.Count} de {table.Rows.Count} linhas";
             if (selected != null)
                 text += $" · linha {IndexOf(selected) + 1} selecionada";
             info.Text = text;
         }
 
-        // Recalcula as linhas visíveis (pelo texto de pesquisa) e volta a mostrar a linha indicada.
+        // Recalcula as linhas visíveis (pelo texto de pesquisa) e mostra a página da linha indicada.
         private void Rebuild(string[]? focus)
         {
             string text = search.Text?.Trim() ?? "";
-            IEnumerable<string[]> rows = text.Length == 0
-                ? table.Rows
-                : table.Find(text).Select(i => table.Rows[i]);
-            shown = new ObservableCollection<string[]>(rows);
-            list.ItemsSource = shown;
-            UpdateInfo();
+            view = text.Length == 0 ? table.Rows.ToList() : table.Find(text).Select(i => table.Rows[i]).ToList();
 
+            int target = page;
             if (focus != null)
             {
-                int position = shown.IndexOf(focus);
+                int position = view.FindIndex(r => ReferenceEquals(r, focus));
                 if (position >= 0)
-                    Dispatcher.UIThread.Post(() => list.ScrollIntoView(position), DispatcherPriority.Background);
+                    target = position / PageSize;
             }
+            GoToPage(target);
         }
 
-        private Control BuildRow(string[] row)
+        private void GoToPage(int number)
+        {
+            int pages = Math.Max(1, (view.Count + PageSize - 1) / PageSize);
+            page = Math.Clamp(number, 0, pages - 1);
+            selectedButton = null;
+            rowsPanel.Children.Clear();
+            int firstRow = page * PageSize;
+            foreach (string[] row in view.Skip(firstRow).Take(PageSize))
+                rowsPanel.Children.Add(BuildRow(row, IndexOf(row) + 1));
+            pageLabel.Text = $"Página {page + 1} de {pages}";
+            scroller.Offset = new Vector(scroller.Offset.X, 0);
+            UpdateInfo();
+        }
+
+        private Control BuildRow(string[] row, int number)
         {
             StackPanel panel = new StackPanel { Orientation = Orientation.Horizontal };
             panel.Children.Add(new TextBlock
             {
-                Text = (IndexOf(row) + 1).ToString(), Width = NumberWidth, FontSize = 12, Foreground = Ui.Muted,
+                Text = number.ToString(), Width = NumberWidth, FontSize = 12, Foreground = Ui.Muted,
                 TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             });
             for (int c = 0; c < widths.Length; c++)

@@ -7,8 +7,8 @@
     <Nullable>enable</Nullable>
     <ApplicationId>io.github.cassiooo291.uabeandroid</ApplicationId>
     <ApplicationTitle>UABE Android</ApplicationTitle>
-    <ApplicationVersion>6</ApplicationVersion>
-    <ApplicationDisplayVersion>0.5.1</ApplicationDisplayVersion>
+    <ApplicationVersion>7</ApplicationVersion>
+    <ApplicationDisplayVersion>0.5.2</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <!-- AssetsTools.NET e Newtonsoft.Json usam reflexão: sem trimming nem AOT -->
     <PublishTrimmed>false</PublishTrimmed>

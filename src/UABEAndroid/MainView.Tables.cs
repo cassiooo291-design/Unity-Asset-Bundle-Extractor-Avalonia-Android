@@ -102,8 +102,18 @@ namespace UABEAndroid
             TableModel? table = await Task.Run(() => current.LoadTable(item));
             if (table == null)
             {
-                Status("Esta tabela é binária e ainda não tem colunas conhecidas. Podes exportá-la em bruto (.dat) ou substituí-la.");
-                Navigate(item.Name, () => BuildAsset(item));
+                // binária sem colunas conhecidas: editor de bytes
+                byte[] data = await Task.Run(() => current.GetText(item));
+                Control? hexScreen = null;
+                HexEditorView? hex = null;
+                Status("Tabela binária: abre-se o editor de bytes (procurar, ir para, alterar bytes, substituir texto).");
+                Navigate(item.Name, () =>
+                {
+                    if (hexScreen == null)
+                        hexScreen = BuildHexScreen(item, data, out hex);
+                    hex!.Reload();
+                    return hexScreen;
+                });
                 return;
             }
             // o ecrã guarda-se para não perder a posição ao voltar do ecrã de edição
@@ -141,6 +151,60 @@ namespace UABEAndroid
             root.Children.Add(footer);
             root.Children.Add(editor);
             return root;
+        }
+
+        private Control BuildHexScreen(AssetItem item, byte[] data, out HexEditorView hexView)
+        {
+            AssetSession current = session!;
+            HexEditorView hex = new HexEditorView(data);
+            hexView = hex;
+            hex.EditRequested += offset => Navigate("Editar bytes", () => BuildHexRowEditor(hex, offset));
+
+            Button replace = Ui.Button("Substituir texto");
+            replace.Click += (_, _) => Navigate("Substituir texto", () => BuildReplaceText(hex));
+            Button save = ActionButton("Guardar", async () =>
+            {
+                await Task.Run(() => current.SaveBytes(item, hex.Data));
+                Status("Guardado no ficheiro aberto. Falta guardar o bundle (ecrã anterior).");
+            }, true);
+            Border footer = new Border { Padding = new Thickness(12, 4, 12, 8), Child = Ui.Row(replace, save) };
+
+            DockPanel root = new DockPanel();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            root.Children.Add(footer);
+            root.Children.Add(hex);
+            return root;
+        }
+
+        private Control BuildHexRowEditor(HexEditorView hex, int offset)
+        {
+            TextBox box = new TextBox { Text = hex.RowHex(offset), MinHeight = 48, FontFamily = new Avalonia.Media.FontFamily("monospace") };
+            return Ui.Page(
+                Ui.Card(Ui.Text($"Posição {offset:X6}. Muda os valores em hexadecimal; o número de bytes tem de ficar igual.", 14)),
+                Ui.Text("BYTES (HEX)", 11, true, Ui.Muted), box,
+                ActionButton("Aplicar", () =>
+                {
+                    hex.SetRow(offset, box.Text ?? "");
+                    history.Pop();
+                    Refresh();
+                    Status("Bytes alterados. Falta carregar em \"Guardar\".");
+                    return Task.CompletedTask;
+                }, true));
+        }
+
+        private Control BuildReplaceText(HexEditorView hex)
+        {
+            TextBox find = new TextBox { Watermark = "Texto atual (ex. Mbape)", MinHeight = 48 };
+            TextBox replace = new TextBox { Watermark = "Texto novo, com o mesmo tamanho", MinHeight = 48 };
+            return Ui.Page(
+                Ui.Card(Ui.Text("Troca todas as ocorrências do texto, em UTF-8 e em UTF-16 (os nomes do jogo costumam ser UTF-16). " +
+                                "O texto novo tem de ter o mesmo número de letras.", 14)),
+                find, replace,
+                ActionButton("Substituir tudo", () =>
+                {
+                    Status(hex.ReplaceText(find.Text ?? "", replace.Text ?? ""));
+                    return Task.CompletedTask;
+                }, true));
         }
 
         // Um campo por coluna; "Aplicar" escreve os valores na linha.

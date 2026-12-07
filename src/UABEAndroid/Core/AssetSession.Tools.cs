@@ -30,6 +30,16 @@ namespace UABEAndroid
             Apply(item, fields.WriteToByteArray());
         }
 
+        // Grava bytes em bruto no conteúdo de um TextAsset (editor binário).
+        public void SaveBytes(AssetItem item, byte[] bytes)
+        {
+            if (item.TypeName != "TextAsset")
+                throw new NotSupportedException("Só os TextAsset têm este tipo de conteúdo.");
+            AssetTypeValueField fields = ReadFields(item);
+            fields["m_Script"].AsByteArray = bytes;
+            Apply(item, fields.WriteToByteArray());
+        }
+
         // Todos os TextAsset abertos (as tabelas do jogo), por ordem de nome.
         public List<AssetItem> ListTextAssets()
         {

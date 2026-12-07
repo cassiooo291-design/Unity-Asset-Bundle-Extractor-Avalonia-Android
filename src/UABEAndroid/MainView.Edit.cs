@@ -41,7 +41,8 @@ namespace UABEAndroid
             if (picked.Count == 0)
                 return;
 
-            session!.EnsureSpace((long)((await picked[0].GetBasicPropertiesAsync()).Size ?? 0));
+            // sem ficheiro aberto (por exemplo ao carregar uma DLL no ecrã inicial) não há sessão
+            session?.EnsureSpace((long)((await picked[0].GetBasicPropertiesAsync()).Size ?? 0));
             string temp = TempPath();
             try
             {
