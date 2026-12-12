@@ -105,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete v0.5.2 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create v0.5.2 apk/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "UABE Android 0.5.2" \
+          gh release delete v0.5.3 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create v0.5.3 apk/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "UABE Android 0.5.3" \
             --notes "APK direto. Se um não instalar, tenta o outro: arm64 (telemóveis de 64 bits), arm32 (32 bits), universal (serve para todos, mas é maior)."

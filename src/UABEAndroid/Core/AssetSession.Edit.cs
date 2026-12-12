@@ -242,13 +242,30 @@ namespace UABEAndroid
 
             int index = container.Children.FindIndex(e => e["second.asset.m_FileID"].AsInt == 0 &&
                                                           e["second.asset.m_PathID"].AsLong == sourceId);
+
+            // o modelo não está na lista (por exemplo, uma textura que só é usada por um material):
+            // usa a entrada de outro asset do mesmo tipo como molde, para o jogo a poder carregar pelo nome
+            bool borrowed = false;
             if (index < 0)
-                return false;
+            {
+                List<AssetItem> all = ListAssets(file, null);
+                AssetItem? model = all.FirstOrDefault(i => i.Container.PathId == sourceId);
+                if (model == null)
+                    return false;
+                HashSet<long> sameType = new HashSet<long>(all
+                    .Where(i => i.Container.ClassId == model.Container.ClassId && i.Container.MonoId == model.Container.MonoId)
+                    .Select(i => i.Container.PathId));
+                index = container.Children.FindIndex(e => e["second.asset.m_FileID"].AsInt == 0 &&
+                                                          sameType.Contains(e["second.asset.m_PathID"].AsLong));
+                if (index < 0)
+                    return false;
+                borrowed = true;
+            }
 
             // uma segunda leitura dá objetos independentes para copiar
             AssetTypeValueField other = ReadFields(list);
             AssetTypeValueField entry = other["m_Container.Array"].Children[index];
-            entry["first"].AsString = NewContainerPath(entry["first"].AsString, oldName, newName,
+            entry["first"].AsString = NewContainerPath(entry["first"].AsString, borrowed ? null : oldName, newName,
                 container.Children.Select(e => e["first"].AsString));
             entry["second.asset.m_PathID"].AsLong = newId;
 
@@ -256,6 +273,12 @@ namespace UABEAndroid
             AssetTypeValueField otherPreload = other["m_PreloadTable.Array"];
             int start = entry["second.preloadIndex"].AsInt;
             int size = entry["second.preloadSize"].AsInt;
+            if (borrowed && size > 1)
+            {
+                // do molde só interessa o próprio asset, não as dependências dele
+                size = 1;
+                entry["second.preloadSize"].AsInt = 1;
+            }
             if (!preload.IsDummy && start >= 0 && size > 0 && start + size <= otherPreload.Children.Count)
             {
                 entry["second.preloadIndex"].AsInt = preload.Children.Count;
@@ -265,7 +288,7 @@ namespace UABEAndroid
                     if (pointer["m_FileID"].AsInt == 0)
                     {
                         long target = pointer["m_PathID"].AsLong;
-                        if (target == sourceId)
+                        if (borrowed || target == sourceId)
                             pointer["m_PathID"].AsLong = newId;
                         else if (map != null && map.TryGetValue(target, out long mapped))
                             pointer["m_PathID"].AsLong = mapped;
