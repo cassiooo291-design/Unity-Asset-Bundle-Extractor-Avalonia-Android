@@ -643,6 +643,16 @@ namespace UABEAndroid.Tests
             Check(MeshLoader.Load(semExtensao, "trave.glb").TriangleCount == 2, "GLB sem extensão no caminho");
             File.Copy(objPath, semExtensao, true);
             Check(MeshLoader.Load(semExtensao, "trave.OBJ").TriangleCount == 2, "OBJ sem extensão no caminho");
+
+            // ajustar ao original: mesma maior dimensão e mesmo centro, sem deformar
+            MeshModel grande = MeshLoader.Load(objPath);
+            for (int i = 0; i < grande.Positions.Length; i++)
+                grande.Positions[i] = grande.Positions[i] * 10 + 5;
+            float[] antes = m.GetBounds();
+            float fator = grande.FitTo(m);
+            float[] depois = grande.GetBounds();
+            Check(MathF.Abs(fator - 0.1f) < 1e-4f, "fator do ajuste");
+            Check(Enumerable.Range(0, 6).All(k => MathF.Abs(antes[k] - depois[k]) < 1e-3f), "ajuste: caixa igual à do original");
         }
 
         private static void ReadAssembly()

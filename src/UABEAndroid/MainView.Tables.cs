@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -285,10 +286,10 @@ namespace UABEAndroid
             return PickFile("Escolher modelo (.obj ou .glb)", async (path, name) =>
             {
                 MeshModel model = await Task.Run(() => MeshLoader.Load(path, name));
-                int original = 0;
+                MeshModel? original = null;
                 try
                 {
-                    original = await Task.Run(() => current.ReadMesh(item).SubMeshes.Count);
+                    original = await Task.Run(() => current.ReadMesh(item));
                 }
                 catch
                 {
@@ -298,9 +299,10 @@ namespace UABEAndroid
             });
         }
 
-        private Control BuildMeshImport(AssetItem item, MeshModel model, int originalParts)
+        private Control BuildMeshImport(AssetItem item, MeshModel model, MeshModel? originalModel)
         {
             AssetSession current = session!;
+            int originalParts = originalModel?.SubMeshes.Count ?? 0;
             List<string> lines = new List<string>
             {
                 $"Modelo novo: {model.VertexCount} vértices · {model.TriangleCount} triângulos · {model.SubMeshes.Count} partes",
@@ -311,8 +313,28 @@ namespace UABEAndroid
                 lines.Add($"⚠ O original tem {originalParts} partes (materiais) e o modelo tem {model.SubMeshes.Count}. " +
                           "Cada parte usa o material com o mesmo número.");
             lines.Add("Só funciona em modelos rígidos, sem ossos (como as cabeças).");
+            if (originalModel != null && originalModel.VertexCount > 0 && model.VertexCount > 0)
+            {
+                float[] a = model.GetBounds(), o = originalModel.GetBounds();
+                string Size(float[] b) => string.Format(CultureInfo.InvariantCulture, "{0:0.###} × {1:0.###} × {2:0.###}",
+                    b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+                lines.Add("Tamanho do original: " + Size(o));
+                lines.Add("Tamanho do modelo novo: " + Size(a));
+            }
+
+            Control fit = originalModel == null
+                ? Ui.Text("Não consegui ler o original para ajustar o tamanho.", 13, false, Ui.Muted)
+                : ActionButton("Ajustar ao tamanho do original", () =>
+                {
+                    float factor = model.FitTo(originalModel);
+                    history.Pop();
+                    Navigate("Importar modelo", () => BuildMeshImport(item, model, originalModel));
+                    Status(string.Format(CultureInfo.InvariantCulture, "Modelo ajustado (escala ×{0:0.###}).", factor));
+                    return Task.CompletedTask;
+                });
 
             return new MeshView(model, Ui.Text(string.Join("\n", lines), 13, false, Ui.Muted),
+                fit,
                 ActionButton("Substituir o modelo", async () =>
                 {
                     Status("A converter…");

@@ -18,6 +18,46 @@ namespace UABEAndroid
         public float[]? Uvs;                               // 2 por vértice, origem em baixo
         public List<int[]> SubMeshes = new List<int[]>();  // índices de triângulos
 
+        // caixa que envolve o modelo: min x,y,z e max x,y,z
+        public float[] GetBounds()
+        {
+            float[] b = { float.MaxValue, float.MaxValue, float.MaxValue, float.MinValue, float.MinValue, float.MinValue };
+            for (int i = 0; i < VertexCount; i++)
+                for (int k = 0; k < 3; k++)
+                {
+                    b[k] = Math.Min(b[k], Positions[i * 3 + k]);
+                    b[k + 3] = Math.Max(b[k + 3], Positions[i * 3 + k]);
+                }
+            return b;
+        }
+
+        // Escala uniforme (a forma não deforma) para que a maior dimensão fique igual à do original,
+        // e desloca para que os centros das caixas coincidam. Devolve o fator usado.
+        public float FitTo(MeshModel original)
+        {
+            if (VertexCount == 0 || original.VertexCount == 0)
+                return 1;
+            float[] mine = GetBounds();
+            float[] target = original.GetBounds();
+            float mineSize = 0, targetSize = 0;
+            for (int k = 0; k < 3; k++)
+            {
+                mineSize = Math.Max(mineSize, mine[k + 3] - mine[k]);
+                targetSize = Math.Max(targetSize, target[k + 3] - target[k]);
+            }
+            if (mineSize <= 1e-9f || targetSize <= 1e-9f)
+                return 1;
+            float factor = targetSize / mineSize;
+            for (int i = 0; i < VertexCount; i++)
+                for (int k = 0; k < 3; k++)
+                {
+                    float centerMine = (mine[k] + mine[k + 3]) / 2;
+                    float centerTarget = (target[k] + target[k + 3]) / 2;
+                    Positions[i * 3 + k] = (Positions[i * 3 + k] - centerMine) * factor + centerTarget;
+                }
+            return factor;
+        }
+
         public int VertexCount => Positions.Length / 3;
         public int TriangleCount => SubMeshes.Sum(s => s.Length) / 3;
 
