@@ -11,10 +11,12 @@ namespace UABEAndroid
     // Lê modelos OBJ e GLB para um MeshModel (sistema de coordenadas de OBJ/glTF, UV com origem em baixo).
     public static class MeshLoader
     {
-        public static MeshModel Load(string path)
+        // fileName é o nome original do ficheiro escolhido (o caminho pode ser uma cópia temporária sem extensão)
+        public static MeshModel Load(string path, string? fileName = null)
         {
-            string name = Path.GetFileNameWithoutExtension(path);
-            string extension = Path.GetExtension(path).ToLowerInvariant();
+            string label = fileName ?? path;
+            string name = Path.GetFileNameWithoutExtension(label);
+            string extension = Path.GetExtension(label).ToLowerInvariant();
             MeshModel model = extension switch
             {
                 ".obj" => LoadObj(File.ReadAllText(path), name),

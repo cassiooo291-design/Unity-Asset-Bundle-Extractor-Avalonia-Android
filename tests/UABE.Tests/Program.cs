@@ -637,6 +637,12 @@ namespace UABEAndroid.Tests
             string objPath = Path.Combine(work, "ida.obj");
             m.SaveObj(objPath);
             Check(MeshLoader.Load(objPath).TriangleCount == 2, "OBJ ida e volta");
+            // cópia temporária sem extensão: o tipo vem do nome original
+            string semExtensao = Path.Combine(work, "temporario");
+            File.Copy(glb, semExtensao, true);
+            Check(MeshLoader.Load(semExtensao, "trave.glb").TriangleCount == 2, "GLB sem extensão no caminho");
+            File.Copy(objPath, semExtensao, true);
+            Check(MeshLoader.Load(semExtensao, "trave.OBJ").TriangleCount == 2, "OBJ sem extensão no caminho");
         }
 
         private static void ReadAssembly()

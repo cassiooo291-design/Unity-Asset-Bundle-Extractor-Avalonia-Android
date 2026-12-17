@@ -284,7 +284,7 @@ namespace UABEAndroid
             AssetSession current = session!;
             return PickFile("Escolher modelo (.obj ou .glb)", async (path, name) =>
             {
-                MeshModel model = await Task.Run(() => MeshLoader.Load(path));
+                MeshModel model = await Task.Run(() => MeshLoader.Load(path, name));
                 int original = 0;
                 try
                 {
